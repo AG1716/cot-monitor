@@ -1,0 +1,4 @@
+cot_cache/
+setups_seen.json
+__pycache__/
+*.pyc
