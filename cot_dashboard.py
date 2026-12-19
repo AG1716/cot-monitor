@@ -1032,6 +1032,7 @@ TS_CSS = """
 .ts-muted{opacity:.65}.ts-big{font-size:1.9rem;font-weight:800}
 .ts-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(290px,1fr));gap:14px;margin:.4rem 0 1rem}
 .ts-grid-s{grid-template-columns:repeat(auto-fill,minmax(205px,1fr))}
+@media(max-width:480px){.ts-grid-s{grid-template-columns:1fr 1fr;gap:10px}.ts-mini{padding:10px 8px}}
 .ts-card{background:#0f172a;color:#e2e8f0;border:1px solid #1e293b;border-radius:14px;padding:14px 16px}
 .ts-card.ts-b{border-top:3px solid #22c55e}.ts-card.ts-s{border-top:3px solid #ef4444}
 .ts-top{display:flex;justify-content:space-between;align-items:flex-start;gap:10px}
@@ -1253,13 +1254,29 @@ def ts_panel(p: dict) -> None:
     setups, near = ts_scan(prices, cot, p)
     outs = eng.outlooks(prices, cot, p["completed_only"])
 
-    # -- market outlook gauges
-    st.markdown('<div class="ts-h">Market outlook</div>', unsafe_allow_html=True)
-    key = [outs[n] for n in eng.KEY_OUTLOOK if n in outs]
-    if key:
-        st.markdown('<div class="ts-grid ts-grid-s">' + "".join(ts_mini_card(o) for o in key) + "</div>", unsafe_allow_html=True)
+    # -- market outlook: every scanned market, grouped by sector
+    pool = [o for o in outs.values() if o["sector"] in p["sectors"]]
+    nb = sum("ullish" in o["label"] for o in pool)
+    nr = sum("earish" in o["label"] for o in pool)
+    st.markdown('<div class="ts-h">Market outlook &middot; all scanned markets</div>', unsafe_allow_html=True)
+    if pool:
+        st.markdown(f'<span class="ts-big">{len(pool)}</span> <span class="ts-muted">markets &middot; {nb} bullish or leaning '
+                    f'bullish &middot; {nr} bearish or leaning bearish &middot; {len(pool) - nb - nr} neutral</span>',
+                    unsafe_allow_html=True)
+        view = st.radio("Show markets that are", ["All", "Bullish", "Bearish", "Neutral"], horizontal=True)
+        keep = {"All": lambda o: True, "Bullish": lambda o: "ullish" in o["label"],
+                "Bearish": lambda o: "earish" in o["label"], "Neutral": lambda o: o["label"] == "Neutral"}[view]
+        for sec in TS_SECTORS:
+            grp = sorted((o for o in pool if o["sector"] == sec and keep(o)), key=lambda o: (-o["net"], o["name"]))
+            if grp:
+                st.markdown(f'<div class="ts-sub" style="margin-top:.6rem;font-weight:700">{sec} &middot; {len(grp)}</div>'
+                            '<div class="ts-grid ts-grid-s">' + "".join(ts_mini_card(o) for o in grp) + "</div>",
+                            unsafe_allow_html=True)
         st.caption("Each gauge counts how many of up to 9 simple indicators (trend, momentum, money flow, funds) lean "
-                   "bullish or bearish. It describes current conditions, not a forecast.")
+                   "bullish or bearish; open 'Why' on a card to see them. Strongest first within each sector. It "
+                   "describes current conditions, not a forecast.")
+    else:
+        st.info("No market data for the selected sectors.")
 
     # -- live setups with filters
     n_long = sum(s["side"] == "long" for s in setups)
