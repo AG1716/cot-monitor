@@ -15,7 +15,7 @@ the CFTC publishes twice a week at 3:30pm US Eastern: Monday positions on
 Wednesday, Wednesday positions on Friday (before that: Tuesday data on Fridays).
 Prices: Yahoo Finance via yfinance, refreshed every 60s, typically delayed.
 Market indicators: S&P 500, Nasdaq, Dow, US 10-year yield, Dollar Index, VIX (Yahoo), real interest rate, central bank gold buying.
-Trade setups: scans every market for trend, reversal, money-flow and big-player signals lining up.
+Market outlook: a bullish-to-bearish gauge for every market, with the indicators behind it, plus a watchlist.
 Money flow: currency strength from 28 FX pairs, plus volume-based flow (Chaikin Money Flow).
 """
 import datetime as dt
@@ -37,7 +37,7 @@ try:
 except ImportError:
     HAVE_YF = False
 
-import setups_engine as eng   # the trade-setup rules (must sit in the same folder as this file)
+import setups_engine as eng   # the indicator and price logic (must sit in the same folder as this file)
 
 # --------------------------------------------------------------------------
 # Configuration. Edit MARKETS to add/remove commodities.
@@ -1059,19 +1059,12 @@ TS_CSS = """
 
 
 TS_UNIVERSE, TS_SECTORS = eng.UNIVERSE, eng.SECTORS
-TS_SIDE, TS_KIND = eng.SIDE, eng.KIND
-ts_px, ts_fx_themes, ts_scan = eng.px, eng.fx_themes, eng.scan
-ts_fmt, ts_backtest, ts_history_states = eng.fmt, eng.backtest, eng.history_states
+ts_px = eng.px
 
 
 @st.cache_data(ttl=300, show_spinner="Loading prices for every market...")
 def ts_get_prices(tickers: tuple) -> dict:
     return eng.get_prices(tickers)
-
-
-@st.cache_data(ttl=3600, show_spinner=False)
-def ts_get_history(ticker: str) -> pd.DataFrame:
-    return eng.get_history(ticker)
 
 
 @st.cache_data(ttl=3600, show_spinner=False)
@@ -1123,32 +1116,16 @@ def ts_tone(label: str) -> str:
     return "ts-up" if "ullish" in label else "ts-dn" if "earish" in label else "ts-neu"
 
 
-def ts_mini_card(o: dict, setup_tag: str = "") -> str:
+def ts_mini_card(o: dict) -> str:
     chg_cls = "ts-up" if o["chg"] >= 0 else "ts-dn"
     why = "<br>".join(f'<span class="{"ts-ok" if v > 0 else "ts-no" if v < 0 else "ts-neu"}">'
                       f'{"&#9650;" if v > 0 else "&#9660;" if v < 0 else "&#9679;"} {t}</span>' for t, v in o.get("items", []))
     return (f'<div class="ts-mini"><div class="ts-row"><span class="ts-name">{o["name"]}</span>'
             f'<span class="{chg_cls}" style="font-size:.78rem;font-weight:700">{o["chg"]:+.2f}%</span></div>'
-            f'<div class="ts-row"><span class="ts-sub">{ts_px(o["price"])}</span>{setup_tag}</div>'
+            f'<div class="ts-row"><span class="ts-sub">{ts_px(o["price"])}</span></div>'
             f'{ts_gauge(o["net"])}<div class="ts-lab {ts_tone(o["label"])}">{o["label"]}</div>'
             f'<div class="ts-cnt">{o["bull"]} bullish &middot; {o["bear"]} bearish &middot; of {o["total"]} indicators</div>'
             f'<details class="ts-why-d"><summary>Why: see each indicator</summary>{why}</details></div>')
-
-
-def ts_setup_card(s: dict) -> str:
-    buy = s["side"] == "long"
-    ring_col = "#22c55e" if s["score"] >= 90 else "#eab308" if s["score"] >= 75 else "#f97316"
-    why = "<br>".join(f'<span class="ts-{"ok" if m else "no"}">{"&#10003;" if m else "&#10007;"} {t}</span>'
-                      for t, m, _ in s["factors"] if m is not None)
-    return (f'<div class="ts-card {"ts-b" if buy else "ts-s"}"><div class="ts-top"><div>'
-            f'<div class="ts-name">{s["market"]}</div><div class="ts-sub">{s["sector"]} &middot; {TS_KIND[s["kind"]]}</div></div>'
-            f'<div class="ts-ring" style="--p:{s["score"]};--c:{ring_col}"><span>{s["score"]}</span></div></div>'
-            f'<div class="ts-sig"><span class="ts-pill ts-{s["side"]}">{TS_SIDE[s["side"]]}</span>'
-            f'<span class="ts-price">{ts_px(s["price"])}</span><span class="ts-sub">grade {s["grade"]}</span></div>'
-            f'<div class="ts-levels"><div><span>Reference</span>{ts_px(s["price"])}</div>'
-            f'<div><span>Stop</span>{ts_px(s["stop"])}</div><div><span>Target</span>{ts_px(s["target"])}</div>'
-            f'<div><span>Risk/reward</span>1:{s["rr"]:.1f}</div></div>'
-            f'<details><summary>Why: {s["met"]} of {s["avail"]} conditions</summary>{why}</details></div>')
 
 
 def ts_watch_load() -> list:
@@ -1186,8 +1163,7 @@ def ts_panel(p: dict) -> None:
         return
     cot = ts_get_cot()
     if not cot:
-        st.warning("CFTC positioning data could not be loaded, so setups use price and money flow only.")
-    setups, near = ts_scan(prices, cot, p)
+        st.warning("CFTC positioning data could not be loaded, so the outlook uses price and money flow only.")
     outs = eng.outlooks(prices, cot, p["completed_only"])
 
     # -- market outlook: every scanned market, grouped by sector
@@ -1214,39 +1190,6 @@ def ts_panel(p: dict) -> None:
     else:
         st.info("No market data for the selected sectors.")
 
-    # -- live setups with filters
-    n_long = sum(s["side"] == "long" for s in setups)
-    bars = "completed daily bars" if p["completed_only"] else "including today's partial bar"
-    st.markdown('<div class="ts-h">Live setups</div>', unsafe_allow_html=True)
-    st.markdown(f'<span class="ts-big">{len(setups)}</span> <span class="ts-muted">live setups &middot; {n_long} buy, '
-                f'{len(setups) - n_long} sell &middot; {len(prices)} markets scanned &middot; {bars}</span>',
-                unsafe_allow_html=True)
-    c1, c2, c3 = st.columns([2, 2, 2])
-    with c1:
-        side_f = st.radio("Direction", ["All", "Buy", "Sell"], horizontal=True)
-    with c2:
-        min_score = st.slider("Minimum score", 60, 100, 60, step=5)
-    with c3:
-        sort_f = st.selectbox("Sort by", ["Score", "Market name", "Sector"])
-    shown = [s for s in setups if s["score"] >= min_score
-             and (side_f == "All" or TS_SIDE[s["side"]] == side_f.upper())]
-    shown.sort(key=(lambda s: (-s["score"], s["market"])) if sort_f == "Score"
-               else (lambda s: s["market"]) if sort_f == "Market name" else (lambda s: (s["sector"], -s["score"])))
-    if not setups:
-        st.info("No market meets the rules right now. That is normal: setups need several things to line up.")
-    elif not shown:
-        st.info("No setup matches these filters.")
-    else:
-        st.markdown('<div class="ts-grid">' + "".join(ts_setup_card(s) for s in shown) + "</div>",
-                    unsafe_allow_html=True)
-        theme = ts_fx_themes(setups)
-        if theme:
-            st.info("Several FX setups share one currency, so they are really one idea, not separate ones: " + theme + ". "
-                    "Taking all of them multiplies the same risk.")
-        st.caption("Score = the share of measurable conditions met (grade A = all, B = one short). Stop and Target are "
-                   "reference levels 2 and 3 average daily ranges (ATR) from the last price, giving a 1:1.5 "
-                   "risk/reward. If price goes through the stop, the setup's idea is wrong. They are not orders or advice.")
-
     # -- watchlist
     st.markdown('<div class="ts-h">My watchlist</div>', unsafe_allow_html=True)
     all_names = sorted(outs)
@@ -1255,51 +1198,9 @@ def ts_panel(p: dict) -> None:
     if picked != default:
         ts_watch_save(picked)
     if picked:
-        live = {s["market"]: s for s in setups}
-        cards = []
-        for n in picked:
-            tag = ""
-            if n in live:
-                sd = live[n]
-                tag = f'<span class="ts-pill ts-{sd["side"]}">{TS_SIDE[sd["side"]]} setup</span>'
-            cards.append(ts_mini_card(outs[n], tag))
-        st.markdown('<div class="ts-grid ts-grid-s">' + "".join(cards) + "</div>", unsafe_allow_html=True)
+        st.markdown('<div class="ts-grid ts-grid-s">' + "".join(ts_mini_card(outs[n]) for n in picked) + "</div>", unsafe_allow_html=True)
     else:
         st.caption("Pick markets above to keep them in view here. The list is remembered in this page's address.")
-    if near:
-        with st.expander(f"Almost there ({len(near)}): one condition short"):
-            st.markdown("".join(
-                f'<div class="ts-why"><b>{n["market"]}</b> &middot; {TS_SIDE[n["side"]]} &middot; {TS_KIND[n["kind"]].lower()} &middot; '
-                f'{n["met"]} of {n["avail"]}. Missing: {"; ".join(n["missing"]) or "n/a"}</div>' for n in near),
-                unsafe_allow_html=True)
-    with st.expander("Track record of the rules (price and money-flow part only)"):
-        names = [m["name"] for m in TS_UNIVERSE if m["ticker"] in prices]
-        c1, c2, c3 = st.columns(3)
-        with c1:
-            sel = st.selectbox("Market", names)
-        with c2:
-            kind = {v: k for k, v in TS_KIND.items()}[st.selectbox("Setup type", list(TS_KIND.values()))]
-        with c3:
-            hz = st.selectbox("Hold for (trading days)", [10, 5, 20])
-        tk = next(m["ticker"] for m in TS_UNIVERSE if m["name"] == sel)
-        try:
-            h = ts_get_history(tk).iloc[200:]
-            lg, sh = ts_history_states(h, kind)
-            rows = []
-            for lab, st_, short in (("Buy", lg, False), ("Sell", sh, True)):
-                b = ts_backtest(h["Close"], st_, hz, short)
-                rows.append(f"<tr><td>{lab}</td><td>{b['n']}</td><td>{ts_fmt(b['hit'], '.0f', '%')}</td>"
-                            f"<td>{ts_fmt(b['mean'], '+.2f', '%')}</td><td>{ts_fmt(b['base'], '+.2f', '%')}</td></tr>")
-            st.markdown('<table class="ts-table"><tr><th>Side</th><th>New signals</th><th>Winning</th>'
-                        f'<th>Average return</th><th>Average of all days</th></tr>{"".join(rows)}</table>',
-                        unsafe_allow_html=True)
-            st.caption("About 4 years of daily history, each new signal held for the chosen days, no costs or "
-                       "slippage, positioning data not included (only its price and flow conditions). With under about "
-                       "20 signals the numbers are mostly noise. A market that trended hard over these years (gold, for example) "
-                       "flatters trend rules on its winning side. Compare 'Average return' with 'Average of all days': "
-                       "a rule only has value if it beats that. Past behaviour does not predict the future.")
-        except Exception as e:
-            st.info(f"Could not build the track record ({type(e).__name__}).")
     st.caption(f"Last checked {dt.datetime.now():%H:%M:%S}. Prices: Yahoo Finance (delayed). Positioning: CFTC, "
                "managed money, updated twice a week.")
 
@@ -1324,11 +1225,7 @@ show_indicators = st.sidebar.checkbox("Show market indicators", value=True)
 infl_manual = st.sidebar.number_input("Inflation % for the real rate (only used if online CPI data fails; 0 = off)",
                                       min_value=0.0, max_value=15.0, value=0.0, step=0.1)
 show_flow = st.sidebar.checkbox("Show money flow", value=True)
-show_ts = st.sidebar.checkbox("Show trade setups", value=True)
-ts_need = st.sidebar.slider("Trade setups: minimum conditions met", 3, 5, 4)
-ts_trend = st.sidebar.checkbox("Trade setups: trend continuation", value=True)
-ts_rev = st.sidebar.checkbox("Trade setups: trend reversal", value=True)
-ts_completed = st.sidebar.checkbox("Trade setups: completed daily bars only", value=True)
+show_ts = st.sidebar.checkbox("Show market outlook", value=True)
 sort_by = st.sidebar.selectbox("Sort cards by", [
     "Default order", "Rank: high to low", "Rank: low to high", "Biggest weekly move", "A to Z"])
 if st.sidebar.button("Refresh data now"):
@@ -1366,18 +1263,17 @@ if alerts:
 else:
     st.success("No extremes or unusually large weekly moves right now.")
 
-# ---- trade setups ----
+# ---- market outlook ----
 if show_ts:
-    st.subheader("Trade setups")
+    st.subheader("Market outlook")
     if HAVE_YF:
-        st.caption("Scans every market on this page for several signals lining up at once: trend, price turn, money "
-                   "flow and what the big players (funds) are doing. Setups are rare on purpose. A screening tool, "
-                   "not advice or a promise of profit.")
-        ts_sectors = st.multiselect("Markets scanned", TS_SECTORS, default=TS_SECTORS)
-        ts_frag(dict(need=ts_need, trend=ts_trend, reversal=ts_rev, completed_only=ts_completed,
-                     crowd_t=crowd_t, cap_t=cap_t, sectors=tuple(ts_sectors)))
+        st.caption("A gauge for every market on this page: how many simple indicators (trend, momentum, money flow, what "
+                   "the big players (funds) are doing) lean bullish or bearish. It describes current conditions and is not a "
+                   "forecast or a trade signal. Open 'Why' on any card to see each indicator. Not advice.")
+        ts_sectors = st.multiselect("Markets shown", TS_SECTORS, default=TS_SECTORS)
+        ts_frag(dict(completed_only=True, sectors=tuple(ts_sectors)))
     else:
-        st.info("Install the price package to use trade setups: pip install yfinance, then restart.")
+        st.info("Install the price package to use the market outlook: pip install yfinance, then restart.")
 
 # ---- market indicators ----
 if show_indicators:
