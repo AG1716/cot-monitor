@@ -141,8 +141,7 @@ CSS = """
 .cot-box-title{font-size:.68rem;letter-spacing:.16em;text-transform:uppercase;opacity:.6}
 .zwrap{position:relative;margin:38px 0 26px}
 .zonebar{display:flex;height:12px;border-radius:3px;overflow:hidden}
-.zone{height:100%;opacity:.35}
-.zone.on{opacity:1}
+.zone{height:100%;opacity:.8}
 .zmark{position:absolute;top:-5px;width:4px;border-radius:2px;height:22px;background:currentColor;transform:translateX(-50%)}
 .zavg{position:absolute;top:-3px;width:2px;height:18px;background:#d98e04;transform:translateX(-50%)}
 .ztag{position:absolute;top:-30px;transform:translateX(-50%);padding:2px 9px;border-radius:5px;color:#fff;font-size:.72rem;font-weight:600;white-space:nowrap;background:var(--zc)}
