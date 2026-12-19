@@ -1031,6 +1031,27 @@ TS_CSS = """
 .ts-new{background:#2563eb}
 .ts-why{font-size:.72rem;opacity:.85;line-height:1.5}.ts-ok{color:#1f9d55}.ts-no{opacity:.45}
 .ts-muted{opacity:.65}.ts-big{font-size:1.9rem;font-weight:800}
+.ts-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(290px,1fr));gap:14px;margin:.4rem 0 1rem}
+.ts-grid-s{grid-template-columns:repeat(auto-fill,minmax(205px,1fr))}
+.ts-card{background:#0f172a;color:#e2e8f0;border:1px solid #1e293b;border-radius:14px;padding:14px 16px}
+.ts-card.ts-b{border-top:3px solid #22c55e}.ts-card.ts-s{border-top:3px solid #ef4444}
+.ts-top{display:flex;justify-content:space-between;align-items:flex-start;gap:10px}
+.ts-name{font-weight:800;font-size:1.05rem}.ts-sub{font-size:.74rem;color:#94a3b8;margin-top:2px}
+.ts-ring{--c:#22c55e;width:50px;height:50px;border-radius:50%;flex:none;display:grid;place-items:center;
+  background:conic-gradient(var(--c) calc(var(--p)*1%),#1e293b 0)}
+.ts-ring span{width:38px;height:38px;border-radius:50%;background:#0f172a;display:grid;place-items:center;
+  font-weight:800;font-size:.85rem}
+.ts-sig{display:flex;align-items:center;gap:10px;margin:10px 0 8px}
+.ts-sig .ts-price{font-size:1.25rem;font-weight:800}
+.ts-levels{display:grid;grid-template-columns:repeat(4,1fr);gap:6px;font-size:.82rem;font-weight:700}
+.ts-levels span{display:block;font-size:.62rem;letter-spacing:.08em;text-transform:uppercase;color:#94a3b8;font-weight:600}
+.ts-card details{margin-top:10px;font-size:.74rem;color:#cbd5e1}.ts-card summary{cursor:pointer;color:#94a3b8}
+.ts-card .ts-ok{color:#4ade80}.ts-card .ts-no{color:#64748b}
+.ts-mini{background:#0f172a;color:#e2e8f0;border:1px solid #1e293b;border-radius:14px;padding:12px 14px;text-align:center}
+.ts-mini .ts-name{font-size:.95rem;text-align:left}.ts-mini .ts-row{display:flex;justify-content:space-between;align-items:baseline}
+.ts-up{color:#4ade80}.ts-dn{color:#f87171}.ts-neu{color:#fbbf24}
+.ts-lab{font-weight:800;font-size:1rem;margin-top:-2px}.ts-cnt{font-size:.7rem;color:#94a3b8}
+.ts-h{font-size:.72rem;letter-spacing:.12em;text-transform:uppercase;opacity:.65;margin:.9rem 0 .2rem;font-weight:700}
 </style>
 """
 
@@ -1094,6 +1115,81 @@ def ts_get_cot() -> dict:
 # --------------------------------------------------------------------------
 
 
+def ts_gauge(net: float) -> str:
+    """Half-circle gauge from bearish (left, red) to bullish (right, green) with a needle."""
+    import math
+    cx, cy, r = 70, 68, 54
+    cols = ["#ef4444", "#f97316", "#eab308", "#84cc16", "#22c55e"]
+    arcs = []
+    for k, col in enumerate(cols):
+        a1, a2 = math.radians(180 - k * 36), math.radians(180 - (k + 1) * 36 + 1.5)
+        x1, y1, x2, y2 = cx + r * math.cos(a1), cy - r * math.sin(a1), cx + r * math.cos(a2), cy - r * math.sin(a2)
+        arcs.append(f'<path d="M{x1:.1f} {y1:.1f} A{r} {r} 0 0 1 {x2:.1f} {y2:.1f}" stroke="{col}" stroke-width="9" '
+                    f'fill="none" stroke-linecap="butt"/>')
+    th = math.radians(180 - (net + 1) / 2 * 180)
+    nx, ny = cx + (r - 10) * math.cos(th), cy - (r - 10) * math.sin(th)
+    return (f'<svg viewBox="0 0 140 80" width="132" height="76">{"".join(arcs)}'
+            f'<line x1="{cx}" y1="{cy}" x2="{nx:.1f}" y2="{ny:.1f}" stroke="#f8fafc" stroke-width="3" stroke-linecap="round"/>'
+            f'<circle cx="{cx}" cy="{cy}" r="5" fill="#f8fafc"/></svg>')
+
+
+def ts_tone(label: str) -> str:
+    return "ts-up" if "ullish" in label else "ts-dn" if "earish" in label else "ts-neu"
+
+
+def ts_mini_card(o: dict, setup_tag: str = "") -> str:
+    chg_cls = "ts-up" if o["chg"] >= 0 else "ts-dn"
+    return (f'<div class="ts-mini"><div class="ts-row"><span class="ts-name">{o["name"]}</span>'
+            f'<span class="{chg_cls}" style="font-size:.78rem;font-weight:700">{o["chg"]:+.2f}%</span></div>'
+            f'<div class="ts-row"><span class="ts-sub">{ts_px(o["price"])}</span>{setup_tag}</div>'
+            f'{ts_gauge(o["net"])}<div class="ts-lab {ts_tone(o["label"])}">{o["label"]}</div>'
+            f'<div class="ts-cnt">{o["bull"]} bullish &middot; {o["bear"]} bearish &middot; of {o["total"]} indicators</div></div>')
+
+
+def ts_setup_card(s: dict, is_new: bool) -> str:
+    buy = s["side"] == "long"
+    ring_col = "#22c55e" if s["score"] >= 90 else "#eab308" if s["score"] >= 75 else "#f97316"
+    why = "<br>".join(f'<span class="ts-{"ok" if m else "no"}">{"&#10003;" if m else "&#10007;"} {t}</span>'
+                      for t, m, _ in s["factors"] if m is not None)
+    tag = ' <span class="ts-pill ts-new">NEW</span>' if is_new else ""
+    return (f'<div class="ts-card {"ts-b" if buy else "ts-s"}"><div class="ts-top"><div>'
+            f'<div class="ts-name">{s["market"]}{tag}</div><div class="ts-sub">{s["sector"]} &middot; {TS_KIND[s["kind"]]}</div></div>'
+            f'<div class="ts-ring" style="--p:{s["score"]};--c:{ring_col}"><span>{s["score"]}</span></div></div>'
+            f'<div class="ts-sig"><span class="ts-pill ts-{s["side"]}">{TS_SIDE[s["side"]]}</span>'
+            f'<span class="ts-price">{ts_px(s["price"])}</span><span class="ts-sub">grade {s["grade"]}</span></div>'
+            f'<div class="ts-levels"><div><span>Reference</span>{ts_px(s["price"])}</div>'
+            f'<div><span>Stop</span>{ts_px(s["stop"])}</div><div><span>Target</span>{ts_px(s["target"])}</div>'
+            f'<div><span>Risk/reward</span>1:{s["rr"]:.1f}</div></div>'
+            f'<details><summary>Why: {s["met"]} of {s["avail"]} conditions</summary>{why}</details></div>')
+
+
+def ts_watch_load() -> list:
+    names = []
+    try:
+        v = st.query_params.get("watch")
+        if isinstance(v, str):
+            names = [x for x in v.split("|") if x]
+    except Exception:
+        pass
+    if not names:
+        try:
+            names = json.loads(Path("watchlist.json").read_text())
+        except Exception:
+            names = ["Gold", "S&P 500", "Bitcoin"]
+    return names
+
+
+def ts_watch_save(names: list) -> None:
+    try:
+        st.query_params["watch"] = "|".join(names)
+    except Exception:
+        pass
+    try:
+        Path("watchlist.json").write_text(json.dumps(names))
+    except Exception:
+        pass
+
+
 def ts_panel(p: dict) -> None:
     tickers = tuple(m["ticker"] for m in TS_UNIVERSE if m["sector"] in p["sectors"])
     prices = ts_get_prices(tickers)
@@ -1105,35 +1201,68 @@ def ts_panel(p: dict) -> None:
         st.warning("CFTC positioning data could not be loaded, so setups use price and money flow only.")
     setups, near = ts_scan(prices, cot, p)
     new_keys = ts_notify(setups)
+    outs = eng.outlooks(prices, cot, p["completed_only"])
+
+    # -- market outlook gauges
+    st.markdown('<div class="ts-h">Market outlook</div>', unsafe_allow_html=True)
+    key = [outs[n] for n in eng.KEY_OUTLOOK if n in outs]
+    if key:
+        st.markdown('<div class="ts-grid ts-grid-s">' + "".join(ts_mini_card(o) for o in key) + "</div>", unsafe_allow_html=True)
+        st.caption("Each gauge counts how many of up to 9 simple indicators (trend, momentum, money flow, funds) lean "
+                   "bullish or bearish. It describes current conditions, not a forecast.")
+
+    # -- live setups with filters
     n_long = sum(s["side"] == "long" for s in setups)
     bars = "completed daily bars" if p["completed_only"] else "including today's partial bar"
+    st.markdown('<div class="ts-h">Live setups</div>', unsafe_allow_html=True)
     st.markdown(f'<span class="ts-big">{len(setups)}</span> <span class="ts-muted">live setups &middot; {n_long} buy, '
                 f'{len(setups) - n_long} sell &middot; {len(prices)} markets scanned &middot; {bars}</span>',
                 unsafe_allow_html=True)
+    c1, c2, c3 = st.columns([2, 2, 2])
+    with c1:
+        side_f = st.radio("Direction", ["All", "Buy", "Sell"], horizontal=True)
+    with c2:
+        min_score = st.slider("Minimum score", 60, 100, 60, step=5)
+    with c3:
+        sort_f = st.selectbox("Sort by", ["Score", "Market name", "Sector"])
+    shown = [s for s in setups if s["score"] >= min_score
+             and (side_f == "All" or TS_SIDE[s["side"]] == side_f.upper())]
+    shown.sort(key=(lambda s: (-s["score"], s["market"])) if sort_f == "Score"
+               else (lambda s: s["market"]) if sort_f == "Market name" else (lambda s: (s["sector"], -s["score"])))
     if not setups:
         st.info("No market meets the rules right now. That is normal: setups need several things to line up.")
+    elif not shown:
+        st.info("No setup matches these filters.")
     else:
-        rows = []
-        for s in setups:
-            why = "<br>".join(f'<span class="ts-{"ok" if m else "no"}">{"&#10003;" if m else "&#10007;"} {t}</span>'
-                              for t, m, _ in s["factors"] if m is not None)
-            tag = ' <span class="ts-pill ts-new">NEW</span>' if s["key"] in new_keys else ""
-            rows.append(
-                f'<tr><td><b>{s["market"]}</b>{tag}<br><span class="ts-muted">{s["sector"]}</span></td>'
-                f'<td>{TS_KIND[s["kind"]]}</td><td><span class="ts-pill ts-{s["side"]}">{TS_SIDE[s["side"]]}</span></td>'
-                f'<td><span class="ts-pill ts-grade{s["grade"]}">{s["grade"]}</span></td>'
-                f'<td>{s["met"]} of {s["avail"]}</td><td>{ts_px(s["price"])}</td>'
-                f'<td>{ts_px(s["stop"])}</td><td>{ts_px(s["target"])}</td><td class="ts-why">{why}</td></tr>')
-        st.markdown('<table class="ts-table"><tr><th>Market</th><th>Setup</th><th>Direction</th><th>Grade</th>'
-                    '<th>Conditions</th><th>Price</th><th>Invalidation</th><th>Target</th><th>Why</th></tr>'
-                    + "".join(rows) + "</table>", unsafe_allow_html=True)
+        st.markdown('<div class="ts-grid">' + "".join(ts_setup_card(s, s["key"] in new_keys) for s in shown) + "</div>",
+                    unsafe_allow_html=True)
         theme = ts_fx_themes(setups)
         if theme:
             st.info("Several FX setups share one currency, so they are really one idea, not separate ones: " + theme + ". "
                     "Taking all of them multiplies the same risk.")
-        st.caption("Grade A = every measurable condition met, B = one short of that. Invalidation and Target are "
-                   "reference levels 2 and 3 average daily ranges (ATR) from the last price: if price goes through the "
-                   "invalidation level, the setup's idea is wrong. They are not orders or advice.")
+        st.caption("Score = the share of measurable conditions met (grade A = all, B = one short). Stop and Target are "
+                   "reference levels 2 and 3 average daily ranges (ATR) from the last price, giving a 1:1.5 "
+                   "risk/reward. If price goes through the stop, the setup's idea is wrong. They are not orders or advice.")
+
+    # -- watchlist
+    st.markdown('<div class="ts-h">My watchlist</div>', unsafe_allow_html=True)
+    all_names = sorted(outs)
+    default = [n for n in ts_watch_load() if n in outs]
+    picked = st.multiselect("Markets to watch", all_names, default=default)
+    if picked != default:
+        ts_watch_save(picked)
+    if picked:
+        live = {s["market"]: s for s in setups}
+        cards = []
+        for n in picked:
+            tag = ""
+            if n in live:
+                sd = live[n]
+                tag = f'<span class="ts-pill ts-{sd["side"]}">{TS_SIDE[sd["side"]]} setup</span>'
+            cards.append(ts_mini_card(outs[n], tag))
+        st.markdown('<div class="ts-grid ts-grid-s">' + "".join(cards) + "</div>", unsafe_allow_html=True)
+    else:
+        st.caption("Pick markets above to keep them in view here. The list is remembered in this page's address.")
     if near:
         with st.expander(f"Almost there ({len(near)}): one condition short"):
             st.markdown("".join(

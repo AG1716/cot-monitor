@@ -317,6 +317,7 @@ def scan(prices: dict, cot: dict, p: dict) -> tuple:
                     sgn = 1 if side == "long" else -1
                     setups.append(dict(market=m["name"], sector=m["sector"], kind=kind, side=side,
                                        grade="A" if met == avail else "B", met=met, avail=avail,
+                                       score=round(100 * met / avail), rr=1.5,
                                        bar=d.index[-1], price=price, stop=price - sgn * 2 * atr,
                                        target=price + sgn * 3 * atr, factors=fac,
                                        key=f"{m['name']}|{kind}|{side}|{d.index[-1]:%Y-%m-%d}"))
@@ -411,3 +412,67 @@ def announce(setups: list, telegram: bool = True) -> list:
     except Exception:
         pass
     return new
+
+
+KEY_OUTLOOK = ["S&P 500", "US Dollar Index (DXY)", "Gold", "WTI Crude", "Bitcoin"]
+
+
+def outlook(d: pd.DataFrame, cot=None, flow=None) -> dict:
+    """How many of up to 9 simple indicators lean bullish or bearish for one market (d has indicators added).
+    Returns label, counts, and net (-1 all bearish ... +1 all bullish). A reading of conditions, not a prediction."""
+    r = d.iloc[-1]
+    c = r["Close"]
+    close = d["Close"]
+    macd = close.ewm(span=12, adjust=False).mean() - close.ewm(span=26, adjust=False).mean()
+    macd_sig = macd.ewm(span=9, adjust=False).mean()
+    span = r["hi20"] - r["lo20"]
+    votes = [
+        1 if c > r["sma50"] else -1,
+        1 if c > r["sma200"] else -1,
+        1 if r["sma50"] > r["sma200"] else -1,
+        1 if c > r["sma10"] else -1,
+        1 if r["rsi"] > 55 else -1 if r["rsi"] < 45 else 0,
+        1 if macd.iloc[-1] > macd_sig.iloc[-1] else -1,
+    ]
+    if span > 0:
+        pos = (c - r["lo20"]) / span
+        votes.append(1 if pos >= 0.6 else -1 if pos <= 0.4 else 0)
+    if flow is not None:
+        votes.append(1 if flow >= 0.25 else -1 if flow <= -0.25 else 0)
+    elif d["Volume"].tail(20).sum() > 0 and pd.notna(r["cmf20"]):
+        votes.append(1 if r["cmf20"] >= 0.05 else -1 if r["cmf20"] <= -0.05 else 0)
+    if cot is not None:
+        votes.append(1 if cot["d_rank_2w"] >= 3 else -1 if cot["d_rank_2w"] <= -3 else 0)
+    bull, bear, total = sum(v > 0 for v in votes), sum(v < 0 for v in votes), len(votes)
+    net = (bull - bear) / total
+    label = ("Bullish" if net >= 0.5 else "Leaning bullish" if net >= 0.2 else
+             "Bearish" if net <= -0.5 else "Leaning bearish" if net <= -0.2 else "Neutral")
+    return dict(label=label, bull=bull, bear=bear, total=total, net=net)
+
+
+def outlooks(prices: dict, cot: dict, completed_only: bool = True) -> dict:
+    """Outlook, last price and 1-day change for every market with enough data. Keyed by market name."""
+    fx = currency_flow(prices)
+    out = {}
+    for m in UNIVERSE:
+        raw = prices.get(m["ticker"])
+        if raw is None:
+            continue
+        if completed_only and raw.index[-1].date() >= dt.date.today():
+            raw = raw.iloc[:-1]
+        if len(raw) < 220:
+            continue
+        d = add_indicators(raw)
+        r = d.iloc[-1]
+        if pd.isna(r["sma200"]) or pd.isna(r["rsi"]):
+            continue
+        flow = None
+        if m.get("base") and m["base"] in fx and m["quote"] in fx:
+            flow = fx[m["base"]] - fx[m["quote"]]
+        elif m["name"].startswith("US Dollar Index") and "USD" in fx:
+            flow = fx["USD"]
+        o = outlook(d, cot.get(m["name"]), flow)
+        o.update(price=float(r["Close"]), chg=float(r["Close"] / d["Close"].iloc[-2] - 1) * 100,
+                 sector=m["sector"], name=m["name"])
+        out[m["name"]] = o
+    return out
