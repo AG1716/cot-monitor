@@ -1053,6 +1053,7 @@ TS_CSS = """
 .ts-lab{font-weight:800;font-size:1rem;margin-top:-2px}.ts-cnt{font-size:.7rem;color:#94a3b8}
 .ts-why-d{margin-top:8px;text-align:left;font-size:.74rem;color:#cbd5e1;line-height:1.55}.ts-why-d summary{cursor:pointer;color:#94a3b8}
 .ts-mini .ts-no{color:#fb7185!important}.ts-mini .ts-ok{color:#4ade80!important}.ts-mini .ts-neu{color:#fbbf24}
+.stTabs [data-baseweb="tab-list"]{gap:6px;overflow-x:auto}.stTabs [data-baseweb="tab"]{font-weight:700;padding:8px 14px;white-space:nowrap}
 .ts-h{font-size:.72rem;letter-spacing:.12em;text-transform:uppercase;opacity:.65;margin:.9rem 0 .2rem;font-weight:700}
 </style>
 """
@@ -1221,11 +1222,9 @@ years = st.sidebar.slider("Lookback window (years)", 1, 5, 2)
 crowd_t = st.sidebar.slider("Crowded at or above", 76, 99, 90)
 cap_t = st.sidebar.slider("Capitulation at or below", 1, 24, 10)
 show_price = st.sidebar.checkbox("Show price on charts", value=True)
-show_indicators = st.sidebar.checkbox("Show market indicators", value=True)
 infl_manual = st.sidebar.number_input("Inflation % for the real rate (only used if online CPI data fails; 0 = off)",
                                       min_value=0.0, max_value=15.0, value=0.0, step=0.1)
-show_flow = st.sidebar.checkbox("Show money flow", value=True)
-show_ts = st.sidebar.checkbox("Show market outlook", value=True)
+show_indicators = show_flow = show_ts = True   # each section now has its own tab
 sort_by = st.sidebar.selectbox("Sort cards by", [
     "Default order", "Rank: high to low", "Rank: low to high", "Biggest weekly move", "A to Z"])
 if st.sidebar.button("Refresh data now"):
@@ -1263,144 +1262,151 @@ if alerts:
 else:
     st.success("No extremes or unusually large weekly moves right now.")
 
-# ---- market outlook ----
-if show_ts:
-    st.subheader("Market outlook")
-    if HAVE_YF:
-        st.caption("A gauge for every market on this page: how many simple indicators (trend, momentum, money flow, what "
-                   "the big players (funds) are doing) lean bullish or bearish. It describes current conditions and is not a "
-                   "forecast or a trade signal. Open 'Why' on any card to see each indicator. Not advice.")
-        ts_sectors = st.multiselect("Markets shown", TS_SECTORS, default=TS_SECTORS)
-        ts_frag(dict(completed_only=True, sectors=tuple(ts_sectors)))
-    else:
-        st.info("Install the price package to use the market outlook: pip install yfinance, then restart.")
+# ---- tabs ----
+tab_pos, tab_out, tab_ind, tab_flow = st.tabs(["Positioning", "Market outlook", "Market indicators", "Money flow"])
 
-# ---- market indicators ----
-if show_indicators:
-    st.subheader("Market indicators")
-    if HAVE_YF:
-        ind_hist = {}
-        try:
-            ind_hist = get_indicator_history()
-        except Exception as e:
-            st.warning(f"Could not load indicator history ({type(e).__name__}). Live values may still appear.")
-        # extra, non-Yahoo series
-        real_note = ""
-        try:
-            rs, rdetail, real_note, rparts = get_real_rates(float(infl_manual))
-        except Exception as e:
-            rs, rdetail, real_note, rparts = None, "", f"Real interest rate: could not be calculated ({type(e).__name__}).", None
-        if rs is not None:
-            ind_hist["REAL"] = rs
-            ind_hist["_REAL_DETAIL"] = rdetail
-            ind_hist["_REAL_PARTS"] = rparts
-        cb, cbmsg = load_cb_net()
-        if cb is not None:
-            ind_hist["CBGOLD"] = cb
-            cb_note = ("Central banks: monthly net gold purchases from cb_gold_net.csv (World Gold Council data). "
-                       "Positive = net buying. There is no live feed: the WGC publishes each month's figure in the "
-                       "first week of the next month, so the newest month here is always about a month old. "
-                       "Add a row to the file when each new report comes out.")
-        elif cbmsg == "missing":
-            cb_note = ("Central banks: put cb_gold_net.csv next to this script with two columns, date and net_tonnes "
-                       "(positive = net buying), taking each month's figure from the World Gold Council's monthly "
-                       "central bank statistics update.")
+with tab_out:
+    # ---- market outlook ----
+    if show_ts:
+        st.subheader("Market outlook")
+        if HAVE_YF:
+            st.caption("A gauge for every market on this page: how many simple indicators (trend, momentum, money flow, what "
+                       "the big players (funds) are doing) lean bullish or bearish. It describes current conditions and is not a "
+                       "forecast or a trade signal. Open 'Why' on any card to see each indicator. Not advice.")
+            ts_sectors = st.multiselect("Markets shown", TS_SECTORS, default=TS_SECTORS)
+            ts_frag(dict(completed_only=True, sectors=tuple(ts_sectors)))
         else:
-            cb_note = f"Central banks: {cbmsg}"
-        ind_fragment(ind_hist)
-        ind_range = st.radio("Chart range", ["3M", "6M", "1Y", "2Y"], index=2, horizontal=True, key="ind_range")
-        indicator_charts(ind_hist, {"3M": 91, "6M": 182, "1Y": 365, "2Y": 730}[ind_range])
-        st.caption("Stock market, yields, dollar and VIX: Yahoo Finance via yfinance, typically delayed 10-15 min; "
-                   "values refresh every 60 s. VIX regimes are common rules of thumb, not official thresholds. "
-                   "Gold itself is in the Metals cards below.")
-        st.caption(real_note)
-        st.caption(cb_note)
-    else:
-        st.info("Install the price package to see market indicators: pip install yfinance, then restart.")
+            st.info("Install the price package to use the market outlook: pip install yfinance, then restart.")
 
-# ---- money flow ----
-if show_flow:
-    st.subheader("Money flow")
+with tab_ind:
+    # ---- market indicators ----
+    if show_indicators:
+        st.subheader("Market indicators")
+        if HAVE_YF:
+            ind_hist = {}
+            try:
+                ind_hist = get_indicator_history()
+            except Exception as e:
+                st.warning(f"Could not load indicator history ({type(e).__name__}). Live values may still appear.")
+            # extra, non-Yahoo series
+            real_note = ""
+            try:
+                rs, rdetail, real_note, rparts = get_real_rates(float(infl_manual))
+            except Exception as e:
+                rs, rdetail, real_note, rparts = None, "", f"Real interest rate: could not be calculated ({type(e).__name__}).", None
+            if rs is not None:
+                ind_hist["REAL"] = rs
+                ind_hist["_REAL_DETAIL"] = rdetail
+                ind_hist["_REAL_PARTS"] = rparts
+            cb, cbmsg = load_cb_net()
+            if cb is not None:
+                ind_hist["CBGOLD"] = cb
+                cb_note = ("Central banks: monthly net gold purchases from cb_gold_net.csv (World Gold Council data). "
+                           "Positive = net buying. There is no live feed: the WGC publishes each month's figure in the "
+                           "first week of the next month, so the newest month here is always about a month old. "
+                           "Add a row to the file when each new report comes out.")
+            elif cbmsg == "missing":
+                cb_note = ("Central banks: put cb_gold_net.csv next to this script with two columns, date and net_tonnes "
+                           "(positive = net buying), taking each month's figure from the World Gold Council's monthly "
+                           "central bank statistics update.")
+            else:
+                cb_note = f"Central banks: {cbmsg}"
+            ind_fragment(ind_hist)
+            ind_range = st.radio("Chart range", ["3M", "6M", "1Y", "2Y"], index=2, horizontal=True, key="ind_range")
+            indicator_charts(ind_hist, {"3M": 91, "6M": 182, "1Y": 365, "2Y": 730}[ind_range])
+            st.caption("Stock market, yields, dollar and VIX: Yahoo Finance via yfinance, typically delayed 10-15 min; "
+                       "values refresh every 60 s. VIX regimes are common rules of thumb, not official thresholds. "
+                       "Gold itself is in the Metals cards below.")
+            st.caption(real_note)
+            st.caption(cb_note)
+        else:
+            st.info("Install the price package to see market indicators: pip install yfinance, then restart.")
+
+with tab_flow:
+    # ---- money flow ----
+    if show_flow:
+        st.subheader("Money flow")
+        if HAVE_YF:
+            st.caption("Where money appears to be moving. Currencies have no central volume, so FX flow here is "
+                       "inferred from price moves across 28 pairs (a strength meter), not measured money. The "
+                       "volume view uses real reported volume where it exists. Yahoo Finance data: FX and crypto "
+                       "are near real time, futures are typically delayed 10-15 min. Not financial advice.")
+            flow_fragment()
+        else:
+            st.info("Install the price package to see money flow: pip install yfinance, then restart.")
+
+with tab_pos:
+    # ---- overview table (all sectors) ----
+    st.subheader("Overview")
+    rows = ""
+    for n, i in sorted(data.items(), key=lambda kv: -kv[1]["rank"]):
+        z = zone_of(i["rank"], cap_t, crowd_t)
+        c = ZONE_COLORS[z]
+        d = i["d_rank"]
+        rows += (f'<tr><td><b>{n}</b></td><td>{i["sector"]}</td>'
+                 f'<td><span class="mini"><div style="width:{i["rank"]:.0f}%;background:{c}"></div></span>{i["rank"]:.0f}</td>'
+                 f'<td><span class="pill" style="background:{c}">{z}</span></td>'
+                 f'<td class="{"up" if d >= 0 else "down"}">{d:+.1f}</td>'
+                 f'<td>{i["crowd"]:+.1f}%</td><td>{i["net"]:,}</td></tr>')
+    st.markdown('<table class="cot-table"><tr><th>Market</th><th>Sector</th><th>Rank</th><th>Zone</th>'
+                f'<th>Wk change (pts)</th><th>Net % OI</th><th>Net contracts</th></tr>{rows}</table>',
+                unsafe_allow_html=True)
+    summary = pd.DataFrame([{"market": n, "sector": i["sector"], "as_of": i["date"].date(),
+                             "rank": round(i["rank"], 1), "zone": zone_of(i["rank"], cap_t, crowd_t),
+                             "weekly_rank_change": round(i["d_rank"], 1), "net_pct_oi": round(i["crowd"], 2),
+                             "net_contracts": i["net"], "long_share_pct": round(i["long_share"], 1)}
+                            for n, i in data.items()])
+    st.download_button("Download overview as CSV", summary.to_csv(index=False), f"cot_overview_{latest:%Y%m%d}.csv")
+
+    with st.expander("How to read this"):
+        st.markdown(
+            "- **Positioning rank (0-100):** where the group's net position (longs minus shorts, as a share of "
+            "open interest) sits between its lowest and highest reading in the lookback window. 100 means the most "
+            "bullish positioning of the window, 0 the most bearish.\n"
+            "- **Zones:** Capitulation (very low), Underweight, Neutral (25-75), Overweight, Crowded (very high). "
+            "Thresholds for the outer zones are adjustable in the sidebar.\n"
+            "- **Chart lines:** *Average* is the window's mean rank. *Flat* is the rank at which net position is "
+            "exactly zero (only shown if zero falls inside the window range).\n"
+            "- **Open interest:** where total open contracts sit in their window range, and the 4-week change.\n"
+            "- **Longs vs shorts:** each side's share of gross positions, and its week-on-week change in contracts.\n"
+            "- **Crowd level:** net position as % of open interest. **Weeks with higher positioning:** how many of "
+            "the prior 12 weeks had a higher net % OI than now.\n"
+            "- Extremes show how stretched positioning is, not where price goes next. They can persist for months.")
+
+    # ---- cards ----
+    hist = {}
     if HAVE_YF:
-        st.caption("Where money appears to be moving. Currencies have no central volume, so FX flow here is "
-                   "inferred from price moves across 28 pairs (a strength meter), not measured money. The "
-                   "volume view uses real reported volume where it exists. Yahoo Finance data: FX and crypto "
-                   "are near real time, futures are typically delayed 10-15 min. Not financial advice.")
-        flow_fragment()
+        try:
+            start = (dt.date.today() - dt.timedelta(days=max(years, 2) * 365 + 30)).isoformat()
+            hist = get_all_history(start)
+        except Exception as e:
+            st.warning(f"Could not load price history ({e}). Positioning is unaffected.")
     else:
-        st.info("Install the price package to see money flow: pip install yfinance, then restart.")
+        st.info("Install the price package for live prices: pip install yfinance, then restart.")
 
-# ---- overview table (all sectors) ----
-st.subheader("Overview")
-rows = ""
-for n, i in sorted(data.items(), key=lambda kv: -kv[1]["rank"]):
-    z = zone_of(i["rank"], cap_t, crowd_t)
-    c = ZONE_COLORS[z]
-    d = i["d_rank"]
-    rows += (f'<tr><td><b>{n}</b></td><td>{i["sector"]}</td>'
-             f'<td><span class="mini"><div style="width:{i["rank"]:.0f}%;background:{c}"></div></span>{i["rank"]:.0f}</td>'
-             f'<td><span class="pill" style="background:{c}">{z}</span></td>'
-             f'<td class="{"up" if d >= 0 else "down"}">{d:+.1f}</td>'
-             f'<td>{i["crowd"]:+.1f}%</td><td>{i["net"]:,}</td></tr>')
-st.markdown('<table class="cot-table"><tr><th>Market</th><th>Sector</th><th>Rank</th><th>Zone</th>'
-            f'<th>Wk change (pts)</th><th>Net % OI</th><th>Net contracts</th></tr>{rows}</table>',
-            unsafe_allow_html=True)
-summary = pd.DataFrame([{"market": n, "sector": i["sector"], "as_of": i["date"].date(),
-                         "rank": round(i["rank"], 1), "zone": zone_of(i["rank"], cap_t, crowd_t),
-                         "weekly_rank_change": round(i["d_rank"], 1), "net_pct_oi": round(i["crowd"], 2),
-                         "net_contracts": i["net"], "long_share_pct": round(i["long_share"], 1)}
-                        for n, i in data.items()])
-st.download_button("Download overview as CSV", summary.to_csv(index=False), f"cot_overview_{latest:%Y%m%d}.csv")
+    sector = st.radio("Sector", SECTORS, horizontal=True)
+    items = [(n, i) for n, i in data.items() if i["sector"] == sector]
+    if sort_by == "Rank: high to low":
+        items.sort(key=lambda kv: -kv[1]["rank"])
+    elif sort_by == "Rank: low to high":
+        items.sort(key=lambda kv: kv[1]["rank"])
+    elif sort_by == "Biggest weekly move":
+        items.sort(key=lambda kv: -abs(kv[1]["d_rank"]))
+    elif sort_by == "A to Z":
+        items.sort(key=lambda kv: kv[0])
 
-with st.expander("How to read this"):
-    st.markdown(
-        "- **Positioning rank (0-100):** where the group's net position (longs minus shorts, as a share of "
-        "open interest) sits between its lowest and highest reading in the lookback window. 100 means the most "
-        "bullish positioning of the window, 0 the most bearish.\n"
-        "- **Zones:** Capitulation (very low), Underweight, Neutral (25-75), Overweight, Crowded (very high). "
-        "Thresholds for the outer zones are adjustable in the sidebar.\n"
-        "- **Chart lines:** *Average* is the window's mean rank. *Flat* is the rank at which net position is "
-        "exactly zero (only shown if zero falls inside the window range).\n"
-        "- **Open interest:** where total open contracts sit in their window range, and the 4-week change.\n"
-        "- **Longs vs shorts:** each side's share of gross positions, and its week-on-week change in contracts.\n"
-        "- **Crowd level:** net position as % of open interest. **Weeks with higher positioning:** how many of "
-        "the prior 12 weeks had a higher net % OI than now.\n"
-        "- Extremes show how stretched positioning is, not where price goes next. They can persist for months.")
+    for name, info in items:
+        with st.container(border=True):
+            st.markdown(header_html(name, group, info), unsafe_allow_html=True)
+            st.markdown(oi_html(info), unsafe_allow_html=True)
+            st.markdown(zone_html(info, cap_t, crowd_t), unsafe_allow_html=True)
+            st.markdown(stats_html(info), unsafe_allow_html=True)
+            st.plotly_chart(make_chart(info, hist.get(info["ticker"]), show_price, cap_t, crowd_t),
+                            config={"scrollZoom": True, "displaylogo": False},
+                            key=f"chart_{group}_{name}")
+            st.caption("Scroll = zoom · drag = pan · double-click = reset")
+            price_fragment(name, info["unit"], reference_levels(hist.get(info["ticker"])))
 
-# ---- cards ----
-hist = {}
-if HAVE_YF:
-    try:
-        start = (dt.date.today() - dt.timedelta(days=max(years, 2) * 365 + 30)).isoformat()
-        hist = get_all_history(start)
-    except Exception as e:
-        st.warning(f"Could not load price history ({e}). Positioning is unaffected.")
-else:
-    st.info("Install the price package for live prices: pip install yfinance, then restart.")
-
-sector = st.radio("Sector", SECTORS, horizontal=True)
-items = [(n, i) for n, i in data.items() if i["sector"] == sector]
-if sort_by == "Rank: high to low":
-    items.sort(key=lambda kv: -kv[1]["rank"])
-elif sort_by == "Rank: low to high":
-    items.sort(key=lambda kv: kv[1]["rank"])
-elif sort_by == "Biggest weekly move":
-    items.sort(key=lambda kv: -abs(kv[1]["d_rank"]))
-elif sort_by == "A to Z":
-    items.sort(key=lambda kv: kv[0])
-
-for name, info in items:
-    with st.container(border=True):
-        st.markdown(header_html(name, group, info), unsafe_allow_html=True)
-        st.markdown(oi_html(info), unsafe_allow_html=True)
-        st.markdown(zone_html(info, cap_t, crowd_t), unsafe_allow_html=True)
-        st.markdown(stats_html(info), unsafe_allow_html=True)
-        st.plotly_chart(make_chart(info, hist.get(info["ticker"]), show_price, cap_t, crowd_t),
-                        config={"scrollZoom": True, "displaylogo": False},
-                        key=f"chart_{group}_{name}")
-        st.caption("Scroll = zoom · drag = pan · double-click = reset")
-        price_fragment(name, info["unit"], reference_levels(hist.get(info["ticker"])))
-
-st.caption("Data: CFTC Commitments of Traders (disaggregated, futures only); prices: Yahoo Finance, "
-           "typically delayed 10-15 min. Reference levels are averages of past prices. "
-           "Educational research, not financial advice.")
+    st.caption("Data: CFTC Commitments of Traders (disaggregated, futures only); prices: Yahoo Finance, "
+               "typically delayed 10-15 min. Reference levels are averages of past prices. "
+               "Educational research, not financial advice.")
