@@ -1178,70 +1178,6 @@ def ts_watch_save(names: list) -> None:
         pass
 
 
-def ts_ledger_section(prices: dict) -> None:
-    """Paper account built by the background worker: every live setup becomes a simulated trade."""
-    st.markdown('<div class="ts-h">Paper account &middot; live track record (virtual money)</div>', unsafe_allow_html=True)
-    rows = eng.ledger_load()
-    if not rows:
-        st.info("No paper trades yet. The background worker (GitHub Actions) opens one simulated trade for every new "
-                "setup and follows it to its stop, target or time limit. The first ones appear after its next run "
-                "following a live setup.")
-        return
-    df = eng.ledger_frame(rows)
-    done = df[df["status"].isin(eng.CLOSED)].sort_values("exit_date")
-    act = df[df["status"].isin(eng.ACTIVE)]
-    equity = eng.START_EQUITY + float(done["pnl"].sum())
-    n = len(done)
-    wins = int((done["r"] > 0).sum())
-    c1, c2, c3, c4, c5 = st.columns(5)
-    c1.metric("Account value", f"${equity:,.0f}", f"{(equity / eng.START_EQUITY - 1) * 100:+.2f}%")
-    c2.metric("Closed trades", n)
-    c3.metric("Winning", f"{wins / n * 100:.0f}%" if n else "n/a")
-    c4.metric("Average result", f"{done['r'].mean():+.2f}R" if n else "n/a")
-    c5.metric("Active trades", len(act))
-    if n >= 2:
-        curve = done.assign(equity=eng.START_EQUITY + done["pnl"].cumsum()).set_index("exit_date")["equity"]
-        st.line_chart(curve, height=180)
-    if len(act):
-        out = []
-        for _, r in act.iterrows():
-            sgn = 1 if r["side"] == "long" else -1
-            if r["status"] == "open" and pd.notna(r["entry"]):
-                px_ = prices.get(next((m["ticker"] for m in TS_UNIVERSE if m["name"] == r["market"]), None))
-                risk = abs(r["ref_price"] - r["stop"])
-                now_r = f"{(float(px_['Close'].iloc[-1]) - r['entry']) * sgn / risk:+.2f}R" if px_ is not None and risk > 0 else "n/a"
-                info = f"{ts_px(r['entry'])} &middot; day {int(r['bars']) if pd.notna(r['bars']) else 0} &middot; {now_r}"
-            else:
-                info = "enters at the next daily open"
-            out.append(f"<tr><td>{r['market']}</td><td>{TS_SIDE[r['side']]}</td><td>{TS_KIND[r['kind']]}</td>"
-                       f"<td>{info}</td><td>{ts_px(r['stop'])}</td><td>{ts_px(r['target'])}</td></tr>")
-        st.markdown('<table class="ts-table"><tr><th>Market</th><th>Side</th><th>Setup</th><th>Entry / progress / now</th>'
-                    f'<th>Stop</th><th>Target</th></tr>{"".join(out)}</table>', unsafe_allow_html=True)
-    if n:
-        lab = {"target": "Target hit", "stop": "Stop hit", "expired": "Time limit"}
-        rec = []
-        for _, r in done.tail(15).iloc[::-1].iterrows():
-            cls = "ts-up" if r["r"] > 0 else "ts-dn"
-            rec.append(f"<tr><td>{r['exit_date']}</td><td>{r['market']}</td><td>{TS_SIDE[r['side']]}</td>"
-                       f"<td>{lab[r['status']]}</td><td class=\"{cls}\">{r['r']:+.2f}R</td>"
-                       f"<td class=\"{cls}\">{r['pnl']:+,.0f}</td></tr>")
-        with st.expander(f"Recent closed trades ({n} in total) and results by setup type"):
-            st.markdown('<table class="ts-table"><tr><th>Closed</th><th>Market</th><th>Side</th><th>How it ended</th>'
-                        f'<th>Result</th><th>Profit/loss $</th></tr>{"".join(rec)}</table>', unsafe_allow_html=True)
-            grp = []
-            for (k, sd), g in done.groupby(["kind", "side"]):
-                grp.append(f"<tr><td>{TS_KIND[k]}</td><td>{TS_SIDE[sd]}</td><td>{len(g)}</td>"
-                           f"<td>{(g['r'] > 0).mean() * 100:.0f}%</td><td>{g['r'].mean():+.2f}R</td></tr>")
-            st.markdown('<table class="ts-table"><tr><th>Setup</th><th>Side</th><th>Trades</th><th>Winning</th>'
-                        f'<th>Average</th></tr>{"".join(grp)}</table>', unsafe_allow_html=True)
-    st.caption(f"Simulation with virtual money: ${eng.START_EQUITY:,.0f} start, ${eng.RISK_PER_TRADE:,.0f} risked per "
-               f"trade (1R = the distance to the stop). Entry at the next daily open after the signal, exit at the stop or "
-               f"target, or after {eng.MAX_HOLD_BARS} trading days. If one day touches both levels the stop counts. No "
-               "costs or slippage. Several trades often move together (for example many USD pairs), so results are "
-               "lumpier than the trade count suggests. With few trades the numbers mean little. Not real trading and "
-               "not advice.")
-
-
 def ts_panel(p: dict) -> None:
     tickers = tuple(m["ticker"] for m in TS_UNIVERSE if m["sector"] in p["sectors"])
     prices = ts_get_prices(tickers)
@@ -1330,7 +1266,6 @@ def ts_panel(p: dict) -> None:
         st.markdown('<div class="ts-grid ts-grid-s">' + "".join(cards) + "</div>", unsafe_allow_html=True)
     else:
         st.caption("Pick markets above to keep them in view here. The list is remembered in this page's address.")
-    ts_ledger_section(prices)
     if near:
         with st.expander(f"Almost there ({len(near)}): one condition short"):
             st.markdown("".join(

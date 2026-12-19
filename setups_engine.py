@@ -2,12 +2,11 @@
 Trade setups engine
 ===================
 The rules behind the TRADE SETUPS section of the dashboard, with no screen code in it, so the same
-logic runs in the dashboard (cot_dashboard.py) and in the background paper-account worker (alert_worker.py).
+logic runs in the dashboard (cot_dashboard.py).
 
 Needs: pip install yfinance pandas requests
 Not financial advice. Setups are screening signals, not predictions.
 """
-import csv
 import datetime as dt
 import io
 import json
@@ -455,114 +454,3 @@ def outlooks(prices: dict, cot: dict, completed_only: bool = True) -> dict:
                  sector=m["sector"], name=m["name"])
         out[m["name"]] = o
     return out
-
-
-# --------------------------------------------------------------------------
-# Paper account / live track record.
-# Every live setup the background worker sees becomes one simulated trade in track_record.csv.
-# Entry = the OPEN of the bar after the signal bar (no peeking). Stop and target are the setup's levels.
-# Exit at stop, target, or after MAX_HOLD_BARS bars (at the close). If one bar touches both stop and
-# target, the stop is assumed to have hit first. Each trade risks RISK_PER_TRADE of a virtual account.
-# No costs, no slippage. A simulation, not real trading.
-# --------------------------------------------------------------------------
-LEDGER_FILE = Path(os.environ.get("TRACK_RECORD_FILE", "track_record.csv"))
-LEDGER_COLS = ["key", "signal_bar", "market", "sector", "kind", "side", "grade", "score", "ref_price", "stop",
-               "target", "status", "entry_date", "entry", "exit_date", "exit", "r", "bars"]
-START_EQUITY, RISK_PER_TRADE, MAX_HOLD_BARS = 100000.0, 1000.0, 20
-ACTIVE, CLOSED = ("pending", "open"), ("stop", "target", "expired")
-_TICKER = {m["name"]: m["ticker"] for m in UNIVERSE}
-
-
-def ledger_load(path=None) -> list:
-    try:
-        with open(path or LEDGER_FILE, newline="", encoding="utf-8") as f:
-            return [{c: (row.get(c) or "") for c in LEDGER_COLS} for row in csv.DictReader(f)]
-    except Exception:
-        return []
-
-
-def ledger_save(rows: list, path=None) -> None:
-    with open(path or LEDGER_FILE, "w", newline="", encoding="utf-8") as f:
-        w = csv.DictWriter(f, fieldnames=LEDGER_COLS)
-        w.writeheader()
-        w.writerows(rows)
-
-
-def _simulate(row: dict, d: pd.DataFrame) -> dict:
-    """Plays one trade forward over the daily bars after its signal bar. Stateless: same data, same result."""
-    sgn = 1 if row["side"] == "long" else -1
-    stop, target, ref = float(row["stop"]), float(row["target"]), float(row["ref_price"])
-    risk = abs(ref - stop)
-    out = dict(status="pending", entry_date="", entry="", exit_date="", exit="", r="", bars="")
-    idx = d.index.tz_localize(None) if getattr(d.index, "tz", None) is not None else d.index
-    after = d[idx > pd.Timestamp(row["signal_bar"])]
-    if after.empty or risk <= 0:
-        return out
-    entry, n = None, 0
-    for ts, b in after.iterrows():
-        o, h, l, c = float(b["Open"]), float(b["High"]), float(b["Low"]), float(b["Close"])
-        if pd.isna(o) or pd.isna(h) or pd.isna(l) or pd.isna(c):
-            continue
-        day = f"{ts:%Y-%m-%d}"
-        if entry is None:
-            if (o - stop) * sgn <= 0 or (o - target) * sgn >= 0:     # already past a level at the open: no trade
-                out.update(status="skipped", entry_date=day)
-                return out
-            entry = o
-            out.update(status="open", entry_date=day, entry=round(o, 6))
-        n += 1
-        stop_hit = l <= stop if sgn > 0 else h >= stop
-        tgt_hit = h >= target if sgn > 0 else l <= target
-        if stop_hit:
-            ex, st = (o if (o - stop) * sgn <= 0 else stop), "stop"
-        elif tgt_hit:
-            ex, st = (o if (o - target) * sgn >= 0 else target), "target"
-        elif n >= MAX_HOLD_BARS:
-            ex, st = c, "expired"
-        else:
-            continue
-        out.update(status=st, exit_date=day, exit=round(ex, 6), r=round((ex - entry) * sgn / risk, 3), bars=n)
-        return out
-    out["bars"] = n
-    return out
-
-
-def _completed(raw: pd.DataFrame) -> pd.DataFrame:
-    return raw.iloc[:-1] if raw.index[-1].date() >= dt.date.today() else raw
-
-
-def ledger_update(prices: dict, setups: list, rows: list = None) -> tuple:
-    """Adds new setups as pending trades, plays every unfinished trade forward.
-    Returns (rows, newly_added, newly_closed)."""
-    rows = ledger_load() if rows is None else rows
-    have = {r["key"] for r in rows}
-    active = {(r["market"], r["side"]) for r in rows if r["status"] in ACTIVE}
-    added = []
-    for s in setups:
-        if s["key"] in have or (s["market"], s["side"]) in active:
-            continue
-        rows.append(dict(key=s["key"], signal_bar=f"{s['bar']:%Y-%m-%d}", market=s["market"], sector=s["sector"],
-                         kind=s["kind"], side=s["side"], grade=s["grade"], score=s["score"],
-                         ref_price=round(s["price"], 6), stop=round(s["stop"], 6), target=round(s["target"], 6),
-                         status="pending", entry_date="", entry="", exit_date="", exit="", r="", bars=""))
-        active.add((s["market"], s["side"]))
-        added.append(s)
-    closed = []
-    for r in rows:
-        if r["status"] not in ACTIVE:
-            continue
-        raw = prices.get(_TICKER.get(r["market"]))
-        if raw is None or len(raw) < 3:
-            continue
-        r.update(_simulate(r, _completed(raw)))
-        if r["status"] in CLOSED:
-            closed.append(r)
-    return rows, added, closed
-
-
-def ledger_frame(rows: list) -> pd.DataFrame:
-    df = pd.DataFrame(rows, columns=LEDGER_COLS)
-    for c in ("score", "ref_price", "stop", "target", "entry", "exit", "r", "bars"):
-        df[c] = pd.to_numeric(df[c], errors="coerce")
-    df["pnl"] = df["r"] * RISK_PER_TRADE
-    return df
