@@ -144,7 +144,10 @@ CSS = """
 .zone{height:100%}
 .zmark{position:absolute;top:-5px;width:3px;height:22px;background:currentColor;transform:translateX(-50%)}
 .zavg{position:absolute;top:-3px;width:2px;height:18px;background:#d98e04;transform:translateX(-50%)}
-.ztag{position:absolute;top:-34px;transform:translateX(-50%);padding:2px 9px;border-radius:5px;color:#fff;font-size:.72rem;font-weight:600;white-space:nowrap}
+.ztag{position:absolute;top:-34px;transform:translateX(-50%);padding:2px 9px;border-radius:5px;color:#fff;font-size:.72rem;font-weight:600;white-space:nowrap;background:var(--zc)}
+.ztag::after{content:"";position:absolute;bottom:-5px;left:50%;margin-left:-5px;border:5px solid transparent;border-bottom:0;border-top-color:var(--zc)}
+.ztag.l{transform:translateX(-14px)}.ztag.l::after{left:14px}
+.ztag.r{transform:translateX(calc(-100% + 14px))}.ztag.r::after{left:auto;right:14px;margin-left:0;margin-right:-5px}
 .zaxis span{position:absolute;top:18px;transform:translateX(-50%);font-size:.65rem;opacity:.55}
 .zleg{display:flex;flex-wrap:wrap;gap:1.1rem;font-size:.75rem;opacity:.85;margin-top:.3rem}
 .zleg b{display:inline-block;width:9px;height:9px;border-radius:2px;margin-right:5px}
@@ -936,12 +939,13 @@ def zone_html(info, cap_t, crowd_t):
     legend = "".join(
         f'<span class="{"on" if z == active else ""}"><b style="background:{ZONE_COLORS[z]}"></b>{z}</span>'
         for z in ZONES) + '<span><u></u>Average</span>'
-    tag_left = min(max(rank, 9), 91)
+    pos = min(max(rank, 0.3), 99.7)
+    side = "l" if rank < 25 else "r" if rank > 75 else "c"   # near the ends the tag hangs off the marker instead of drifting away from it
     return (f'<div class="cot-box"><div class="cot-box-title">Positioning range</div>'
             f'<div class="zwrap"><div class="zonebar">{segs}</div>'
             f'<div class="zavg" style="left:{info["avg"]:.1f}%"></div>'
             f'<div class="zmark" style="left:{min(max(rank, 0.3), 99.7):.1f}%"></div>'
-            f'<div class="ztag" style="left:{tag_left:.1f}%;background:{ZONE_COLORS[active]}">'
+            f'<div class="ztag {side}" style="left:{pos:.1f}%;--zc:{ZONE_COLORS[active]}">'
             f'Now: {active} · {rank:.0f}</div><div class="zaxis">{axis}</div></div>'
             f'<div class="zleg">{legend}</div></div>')
 
