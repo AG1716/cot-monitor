@@ -161,6 +161,28 @@ def clean(raw, ticker: str):
     return d
 
 
+def _fetch_one(t: str):
+    """One ticker on its own. Used for markets that the batch download dropped (Yahoo sometimes
+    returns a batch with a few symbols empty, especially when it is busy)."""
+    try:
+        raw = yf.download([t], period="2y", interval="1d", group_by="ticker", progress=False, auto_adjust=True)
+        d = clean(raw, t)
+        if len(d) >= 220:
+            return d
+    except Exception:
+        pass
+    try:
+        h = yf.Ticker(t).history(period="2y", interval="1d", auto_adjust=True)
+        d = h[["Open", "High", "Low", "Close", "Volume"]].dropna(subset=["Close"])
+        d.index = pd.DatetimeIndex(d.index).tz_localize(None)
+        d["Volume"] = d["Volume"].fillna(0)
+        if len(d) >= 220:
+            return d
+    except Exception:
+        pass
+    return None
+
+
 def get_prices(tickers: tuple) -> dict:
     out = {}
     for k in range(0, len(tickers), 30):      # batches keep each request small
@@ -176,6 +198,12 @@ def get_prices(tickers: tuple) -> dict:
                     out[t] = d
             except Exception:
                 continue
+    for t in tickers:                          # second pass: ask again, one at a time, for any that are missing
+        if t not in out:
+            d = _fetch_one(t)
+            if d is not None:
+                out[t] = d
+            time.sleep(0.3)
     return out
 
 
