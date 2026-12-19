@@ -141,7 +141,9 @@ CSS = """
 .cot-box-title{font-size:.68rem;letter-spacing:.16em;text-transform:uppercase;opacity:.6}
 .zwrap{position:relative;margin:38px 0 26px}
 .zonebar{display:flex;height:12px;border-radius:3px;overflow:hidden}
-.zone{height:100%}
+.zone{height:100%;opacity:.92}
+.zone.on{opacity:1;box-shadow:inset 0 0 0 2px rgba(255,255,255,.9)}
+.zmid{position:absolute;top:-2px;left:50%;width:1px;height:16px;background:#e8e8e8;opacity:.7}
 .zmark{position:absolute;top:-5px;width:3px;height:22px;background:currentColor;transform:translateX(-50%)}
 .zavg{position:absolute;top:-3px;width:2px;height:18px;background:#d98e04;transform:translateX(-50%)}
 .ztag{position:absolute;top:-34px;transform:translateX(-50%);padding:2px 9px;border-radius:5px;color:#fff;font-size:.72rem;font-weight:600;white-space:nowrap;background:var(--zc)}
@@ -933,9 +935,9 @@ def zone_html(info, cap_t, crowd_t):
     rank, active = info["rank"], zone_of(info["rank"], cap_t, crowd_t)
     bounds = [0, cap_t, 25, 75, crowd_t, 100]
     segs = "".join(
-        f'<div class="zone" style="width:{bounds[i + 1] - bounds[i]}%;background:{ZONE_COLORS[z]};'
-        f'opacity:{1 if z == active else .35}"></div>' for i, z in enumerate(ZONES))
-    axis = "".join(f'<span style="left:{v}%">{v:g}</span>' for v in bounds)
+        f'<div class="zone{" on" if z == active else ""}" style="width:{bounds[i + 1] - bounds[i]}%;'
+        f'background:{ZONE_COLORS[z]}"></div>' for i, z in enumerate(ZONES))
+    axis = "".join(f'<span style="left:{v}%">{v:g}</span>' for v in sorted(set(bounds + [50])))
     legend = "".join(
         f'<span class="{"on" if z == active else ""}"><b style="background:{ZONE_COLORS[z]}"></b>{z}</span>'
         for z in ZONES) + '<span><u></u>Average</span>'
@@ -943,7 +945,7 @@ def zone_html(info, cap_t, crowd_t):
     side = "l" if rank < 25 else "r" if rank > 75 else "c"   # near the ends the tag hangs off the marker instead of drifting away from it
     return (f'<div class="cot-box"><div class="cot-box-title">Positioning range</div>'
             f'<div class="zwrap"><div class="zonebar">{segs}</div>'
-            f'<div class="zavg" style="left:{info["avg"]:.1f}%"></div>'
+            f'<div class="zmid"></div><div class="zavg" style="left:{info["avg"]:.1f}%"></div>'
             f'<div class="zmark" style="left:{min(max(rank, 0.3), 99.7):.1f}%"></div>'
             f'<div class="ztag {side}" style="left:{pos:.1f}%;--zc:{ZONE_COLORS[active]}">'
             f'Now: {active} · {rank:.0f}</div><div class="zaxis">{axis}</div></div>'
