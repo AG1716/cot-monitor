@@ -1054,6 +1054,7 @@ TS_CSS = """
 .ts-why-d{margin-top:8px;text-align:left;font-size:.74rem;color:#cbd5e1;line-height:1.55}.ts-why-d summary{cursor:pointer;color:#94a3b8}
 .ts-mini .ts-no{color:#fb7185!important}.ts-mini .ts-ok{color:#4ade80!important}.ts-mini .ts-neu{color:#fbbf24}
 .stTabs [data-baseweb="tab-list"]{gap:6px;overflow-x:auto}.stTabs [data-baseweb="tab"]{font-weight:700;padding:8px 14px;white-space:nowrap}
+.ts-fresh{font-size:.66rem;color:#64748b;margin-top:4px}.ts-fresh.ts-stale{color:#fbbf24;font-weight:700}
 .ts-h{font-size:.72rem;letter-spacing:.12em;text-transform:uppercase;opacity:.65;margin:.9rem 0 .2rem;font-weight:700}
 </style>
 """
@@ -1119,6 +1120,8 @@ def ts_tone(label: str) -> str:
 
 def ts_mini_card(o: dict) -> str:
     chg_cls = "ts-up" if o["chg"] >= 0 else "ts-dn"
+    fresh = (f'<div class="ts-fresh ts-stale">&#9888; Stale: last price {o["asof"]:%d %b %Y}</div>' if o.get("stale")
+             else f'<div class="ts-fresh">Prices as of {o["asof"]:%d %b %Y}</div>') if o.get("asof") else ""
     why = "<br>".join(f'<span class="{"ts-ok" if v > 0 else "ts-no" if v < 0 else "ts-neu"}">'
                       f'{"&#9650;" if v > 0 else "&#9660;" if v < 0 else "&#9679;"} {t}</span>' for t, v in o.get("items", []))
     return (f'<div class="ts-mini"><div class="ts-row"><span class="ts-name">{o["name"]}</span>'
@@ -1126,6 +1129,7 @@ def ts_mini_card(o: dict) -> str:
             f'<div class="ts-row"><span class="ts-sub">{ts_px(o["price"])}</span></div>'
             f'{ts_gauge(o["net"])}<div class="ts-lab {ts_tone(o["label"])}">{o["label"]}</div>'
             f'<div class="ts-cnt">{o["bull"]} bullish &middot; {o["bear"]} bearish &middot; of {o["total"]} indicators</div>'
+            f'{fresh}'
             f'<details class="ts-why-d"><summary>Why: see each indicator</summary>{why}</details></div>')
 
 
@@ -1173,6 +1177,16 @@ def ts_panel(p: dict) -> None:
     nr = sum("earish" in o["label"] for o in pool)
     st.markdown('<div class="ts-h">Market outlook &middot; all scanned markets</div>', unsafe_allow_html=True)
     if pool:
+        stale = [o["name"] for o in pool if o.get("stale")]
+        latest_px = max(o["asof"] for o in pool)
+        cot_dates = [v["date"] for v in cot.values() if v.get("date") is not None] if cot else []
+        st.caption(f"Prices up to {latest_px:%d %b %Y} (Yahoo Finance, completed daily bars) \u00b7 funds' positioning "
+                   + (f"from the CFTC report of {max(cot_dates):%d %b %Y}" if cot_dates else "not available")
+                   + f" \u00b7 checked {dt.datetime.now():%H:%M}")
+        if stale:
+            st.warning(f"{len(stale)} market(s) have an old last price, so their gauges may be out of date: "
+                       + ", ".join(stale[:10]) + (" and more" if len(stale) > 10 else "")
+                       + ". Yahoo may be delayed, or the market may have been closed.")
         st.markdown(f'<span class="ts-big">{len(pool)}</span> <span class="ts-muted">markets &middot; {nb} bullish or leaning '
                     f'bullish &middot; {nr} bearish or leaning bearish &middot; {len(pool) - nb - nr} neutral</span>',
                     unsafe_allow_html=True)
