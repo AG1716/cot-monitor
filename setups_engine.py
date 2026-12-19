@@ -379,7 +379,6 @@ def backtest(close: pd.Series, state: pd.Series, horizon: int, short: bool) -> d
                 base=float(base.mean() * 100) if len(base) else None)
 
 
-STALE_DAYS = 5      # a last price bar older than this many calendar days is flagged as stale
 KEY_OUTLOOK = ["S&P 500", "US Dollar Index (DXY)", "Gold", "WTI Crude", "Bitcoin"]
 
 
@@ -421,8 +420,7 @@ def outlook(d: pd.DataFrame, cot=None, flow=None) -> dict:
         add("Money flow (volume-weighted) " + ("coming in" if v > 0 else "going out" if v < 0 else "neutral"), v)
     if cot is not None:
         v = 1 if cot["d_rank_2w"] >= 3 else -1 if cot["d_rank_2w"] <= -3 else 0
-        when = f", report of {cot['date']:%d %b}" if cot.get("date") is not None else ""
-        add("Big funds " + ("adding to long positions" if v > 0 else "cutting long positions / adding shorts" if v < 0 else "little changed") + f" (last 2 weeks{when})", v)
+        add("Big funds " + ("adding to long positions" if v > 0 else "cutting long positions / adding shorts" if v < 0 else "little changed") + " (last 2 weeks)", v)
     bull, bear, total = sum(v > 0 for v in votes), sum(v < 0 for v in votes), len(votes)
     net = (bull - bear) / total
     label = ("Bullish" if net >= 0.5 else "Leaning bullish" if net >= 0.2 else
@@ -452,8 +450,7 @@ def outlooks(prices: dict, cot: dict, completed_only: bool = True) -> dict:
         elif m["name"].startswith("US Dollar Index") and "USD" in fx:
             flow = fx["USD"]
         o = outlook(d, cot.get(m["name"]), flow)
-        asof = d.index[-1].date()
         o.update(price=float(r["Close"]), chg=float(r["Close"] / d["Close"].iloc[-2] - 1) * 100,
-                 sector=m["sector"], name=m["name"], asof=asof, stale=(dt.date.today() - asof).days > STALE_DAYS)
+                 sector=m["sector"], name=m["name"])
         out[m["name"]] = o
     return out
