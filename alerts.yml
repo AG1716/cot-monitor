@@ -1,0 +1,37 @@
+name: Paper account update
+
+on:
+  schedule:
+    - cron: "*/30 * * * *"      # every 30 minutes
+  workflow_dispatch:             # lets you run it by hand from the Actions tab
+
+permissions:
+  contents: write                # lets the job save track_record.csv back to your repository
+
+concurrency:
+  group: setup-alerts
+  cancel-in-progress: false
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install yfinance pandas requests
+      - name: Scan markets and update the paper account
+        run: python alert_worker.py
+      - name: Save the track record to the repository
+        run: |
+          if [ -f track_record.csv ]; then
+            git config user.name "track-record-bot"
+            git config user.email "track-record-bot@users.noreply.github.com"
+            git add track_record.csv
+            if ! git diff --cached --quiet; then
+              git commit -m "Update paper account"
+              git pull --rebase --autostash
+              git push
+            fi
+          fi
