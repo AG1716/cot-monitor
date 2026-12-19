@@ -1028,7 +1028,6 @@ TS_CSS = """
 .ts-table td{padding:8px;border-bottom:1px solid rgba(127,127,127,.18);vertical-align:top}
 .ts-pill{display:inline-block;color:#fff;font-size:.7rem;font-weight:700;border-radius:5px;padding:1px 8px}
 .ts-long{background:#1f9d55}.ts-short{background:#c0392b}.ts-gradeA{background:#b8860b}.ts-gradeB{background:#6b7280}
-.ts-new{background:#2563eb}
 .ts-why{font-size:.72rem;opacity:.85;line-height:1.5}.ts-ok{color:#1f9d55}.ts-no{opacity:.45}
 .ts-muted{opacity:.65}.ts-big{font-size:1.9rem;font-weight:800}
 .ts-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(290px,1fr));gap:14px;margin:.4rem 0 1rem}
@@ -1051,6 +1050,8 @@ TS_CSS = """
 .ts-mini .ts-name{font-size:.95rem;text-align:left}.ts-mini .ts-row{display:flex;justify-content:space-between;align-items:baseline}
 .ts-up{color:#4ade80}.ts-dn{color:#f87171}.ts-neu{color:#fbbf24}
 .ts-lab{font-weight:800;font-size:1rem;margin-top:-2px}.ts-cnt{font-size:.7rem;color:#94a3b8}
+.ts-why-d{margin-top:8px;text-align:left;font-size:.74rem;color:#cbd5e1;line-height:1.55}.ts-why-d summary{cursor:pointer;color:#94a3b8}
+.ts-mini .ts-no{color:#fb7185!important}.ts-mini .ts-ok{color:#4ade80!important}.ts-mini .ts-neu{color:#fbbf24}
 .ts-h{font-size:.72rem;letter-spacing:.12em;text-transform:uppercase;opacity:.65;margin:.9rem 0 .2rem;font-weight:700}
 </style>
 """
@@ -1072,17 +1073,6 @@ def ts_get_history(ticker: str) -> pd.DataFrame:
     return eng.get_history(ticker)
 
 
-def ts_notify(setups: list) -> set:
-    """Pop-ups for setups not announced before (and Telegram, if configured). Returns the new keys."""
-    new = eng.announce(setups)
-    for s in new[:5]:
-        st.toast(f"{s['market']}: {TS_SIDE[s['side']]}, {TS_KIND[s['kind']].lower()} (grade {s['grade']}, "
-                 f"{s['met']} of {s['avail']})", icon="🔔")
-    if len(new) > 5:
-        st.toast(f"...and {len(new) - 5} more new setups", icon="🔔")
-    return {s["key"] for s in new}
-
-
 @st.cache_data(ttl=3600, show_spinner=False)
 def ts_get_cot() -> dict:
     """Funds' (managed money) positioning rank and its change over about 2 weeks, from the CFTC data above."""
@@ -1102,11 +1092,6 @@ def ts_get_cot() -> dict:
 
 # --------------------------------------------------------------------------
 # The rules
-# --------------------------------------------------------------------------
-
-
-# --------------------------------------------------------------------------
-# Notifications
 # --------------------------------------------------------------------------
 
 
@@ -1139,21 +1124,23 @@ def ts_tone(label: str) -> str:
 
 def ts_mini_card(o: dict, setup_tag: str = "") -> str:
     chg_cls = "ts-up" if o["chg"] >= 0 else "ts-dn"
+    why = "<br>".join(f'<span class="{"ts-ok" if v > 0 else "ts-no" if v < 0 else "ts-neu"}">'
+                      f'{"&#9650;" if v > 0 else "&#9660;" if v < 0 else "&#9679;"} {t}</span>' for t, v in o.get("items", []))
     return (f'<div class="ts-mini"><div class="ts-row"><span class="ts-name">{o["name"]}</span>'
             f'<span class="{chg_cls}" style="font-size:.78rem;font-weight:700">{o["chg"]:+.2f}%</span></div>'
             f'<div class="ts-row"><span class="ts-sub">{ts_px(o["price"])}</span>{setup_tag}</div>'
             f'{ts_gauge(o["net"])}<div class="ts-lab {ts_tone(o["label"])}">{o["label"]}</div>'
-            f'<div class="ts-cnt">{o["bull"]} bullish &middot; {o["bear"]} bearish &middot; of {o["total"]} indicators</div></div>')
+            f'<div class="ts-cnt">{o["bull"]} bullish &middot; {o["bear"]} bearish &middot; of {o["total"]} indicators</div>'
+            f'<details class="ts-why-d"><summary>Why: see each indicator</summary>{why}</details></div>')
 
 
-def ts_setup_card(s: dict, is_new: bool) -> str:
+def ts_setup_card(s: dict) -> str:
     buy = s["side"] == "long"
     ring_col = "#22c55e" if s["score"] >= 90 else "#eab308" if s["score"] >= 75 else "#f97316"
     why = "<br>".join(f'<span class="ts-{"ok" if m else "no"}">{"&#10003;" if m else "&#10007;"} {t}</span>'
                       for t, m, _ in s["factors"] if m is not None)
-    tag = ' <span class="ts-pill ts-new">NEW</span>' if is_new else ""
     return (f'<div class="ts-card {"ts-b" if buy else "ts-s"}"><div class="ts-top"><div>'
-            f'<div class="ts-name">{s["market"]}{tag}</div><div class="ts-sub">{s["sector"]} &middot; {TS_KIND[s["kind"]]}</div></div>'
+            f'<div class="ts-name">{s["market"]}</div><div class="ts-sub">{s["sector"]} &middot; {TS_KIND[s["kind"]]}</div></div>'
             f'<div class="ts-ring" style="--p:{s["score"]};--c:{ring_col}"><span>{s["score"]}</span></div></div>'
             f'<div class="ts-sig"><span class="ts-pill ts-{s["side"]}">{TS_SIDE[s["side"]]}</span>'
             f'<span class="ts-price">{ts_px(s["price"])}</span><span class="ts-sub">grade {s["grade"]}</span></div>'
@@ -1190,6 +1177,70 @@ def ts_watch_save(names: list) -> None:
         pass
 
 
+def ts_ledger_section(prices: dict) -> None:
+    """Paper account built by the background worker: every live setup becomes a simulated trade."""
+    st.markdown('<div class="ts-h">Paper account &middot; live track record (virtual money)</div>', unsafe_allow_html=True)
+    rows = eng.ledger_load()
+    if not rows:
+        st.info("No paper trades yet. The background worker (GitHub Actions) opens one simulated trade for every new "
+                "setup and follows it to its stop, target or time limit. The first ones appear after its next run "
+                "following a live setup.")
+        return
+    df = eng.ledger_frame(rows)
+    done = df[df["status"].isin(eng.CLOSED)].sort_values("exit_date")
+    act = df[df["status"].isin(eng.ACTIVE)]
+    equity = eng.START_EQUITY + float(done["pnl"].sum())
+    n = len(done)
+    wins = int((done["r"] > 0).sum())
+    c1, c2, c3, c4, c5 = st.columns(5)
+    c1.metric("Account value", f"${equity:,.0f}", f"{(equity / eng.START_EQUITY - 1) * 100:+.2f}%")
+    c2.metric("Closed trades", n)
+    c3.metric("Winning", f"{wins / n * 100:.0f}%" if n else "n/a")
+    c4.metric("Average result", f"{done['r'].mean():+.2f}R" if n else "n/a")
+    c5.metric("Active trades", len(act))
+    if n >= 2:
+        curve = done.assign(equity=eng.START_EQUITY + done["pnl"].cumsum()).set_index("exit_date")["equity"]
+        st.line_chart(curve, height=180)
+    if len(act):
+        out = []
+        for _, r in act.iterrows():
+            sgn = 1 if r["side"] == "long" else -1
+            if r["status"] == "open" and pd.notna(r["entry"]):
+                px_ = prices.get(next((m["ticker"] for m in TS_UNIVERSE if m["name"] == r["market"]), None))
+                risk = abs(r["ref_price"] - r["stop"])
+                now_r = f"{(float(px_['Close'].iloc[-1]) - r['entry']) * sgn / risk:+.2f}R" if px_ is not None and risk > 0 else "n/a"
+                info = f"{ts_px(r['entry'])} &middot; day {int(r['bars']) if pd.notna(r['bars']) else 0} &middot; {now_r}"
+            else:
+                info = "enters at the next daily open"
+            out.append(f"<tr><td>{r['market']}</td><td>{TS_SIDE[r['side']]}</td><td>{TS_KIND[r['kind']]}</td>"
+                       f"<td>{info}</td><td>{ts_px(r['stop'])}</td><td>{ts_px(r['target'])}</td></tr>")
+        st.markdown('<table class="ts-table"><tr><th>Market</th><th>Side</th><th>Setup</th><th>Entry / progress / now</th>'
+                    f'<th>Stop</th><th>Target</th></tr>{"".join(out)}</table>', unsafe_allow_html=True)
+    if n:
+        lab = {"target": "Target hit", "stop": "Stop hit", "expired": "Time limit"}
+        rec = []
+        for _, r in done.tail(15).iloc[::-1].iterrows():
+            cls = "ts-up" if r["r"] > 0 else "ts-dn"
+            rec.append(f"<tr><td>{r['exit_date']}</td><td>{r['market']}</td><td>{TS_SIDE[r['side']]}</td>"
+                       f"<td>{lab[r['status']]}</td><td class=\"{cls}\">{r['r']:+.2f}R</td>"
+                       f"<td class=\"{cls}\">{r['pnl']:+,.0f}</td></tr>")
+        with st.expander(f"Recent closed trades ({n} in total) and results by setup type"):
+            st.markdown('<table class="ts-table"><tr><th>Closed</th><th>Market</th><th>Side</th><th>How it ended</th>'
+                        f'<th>Result</th><th>Profit/loss $</th></tr>{"".join(rec)}</table>', unsafe_allow_html=True)
+            grp = []
+            for (k, sd), g in done.groupby(["kind", "side"]):
+                grp.append(f"<tr><td>{TS_KIND[k]}</td><td>{TS_SIDE[sd]}</td><td>{len(g)}</td>"
+                           f"<td>{(g['r'] > 0).mean() * 100:.0f}%</td><td>{g['r'].mean():+.2f}R</td></tr>")
+            st.markdown('<table class="ts-table"><tr><th>Setup</th><th>Side</th><th>Trades</th><th>Winning</th>'
+                        f'<th>Average</th></tr>{"".join(grp)}</table>', unsafe_allow_html=True)
+    st.caption(f"Simulation with virtual money: ${eng.START_EQUITY:,.0f} start, ${eng.RISK_PER_TRADE:,.0f} risked per "
+               f"trade (1R = the distance to the stop). Entry at the next daily open after the signal, exit at the stop or "
+               f"target, or after {eng.MAX_HOLD_BARS} trading days. If one day touches both levels the stop counts. No "
+               "costs or slippage. Several trades often move together (for example many USD pairs), so results are "
+               "lumpier than the trade count suggests. With few trades the numbers mean little. Not real trading and "
+               "not advice.")
+
+
 def ts_panel(p: dict) -> None:
     tickers = tuple(m["ticker"] for m in TS_UNIVERSE if m["sector"] in p["sectors"])
     prices = ts_get_prices(tickers)
@@ -1200,7 +1251,6 @@ def ts_panel(p: dict) -> None:
     if not cot:
         st.warning("CFTC positioning data could not be loaded, so setups use price and money flow only.")
     setups, near = ts_scan(prices, cot, p)
-    new_keys = ts_notify(setups)
     outs = eng.outlooks(prices, cot, p["completed_only"])
 
     # -- market outlook gauges
@@ -1234,7 +1284,7 @@ def ts_panel(p: dict) -> None:
     elif not shown:
         st.info("No setup matches these filters.")
     else:
-        st.markdown('<div class="ts-grid">' + "".join(ts_setup_card(s, s["key"] in new_keys) for s in shown) + "</div>",
+        st.markdown('<div class="ts-grid">' + "".join(ts_setup_card(s) for s in shown) + "</div>",
                     unsafe_allow_html=True)
         theme = ts_fx_themes(setups)
         if theme:
@@ -1263,6 +1313,7 @@ def ts_panel(p: dict) -> None:
         st.markdown('<div class="ts-grid ts-grid-s">' + "".join(cards) + "</div>", unsafe_allow_html=True)
     else:
         st.caption("Pick markets above to keep them in view here. The list is remembered in this page's address.")
+    ts_ledger_section(prices)
     if near:
         with st.expander(f"Almost there ({len(near)}): one condition short"):
             st.markdown("".join(
@@ -1298,7 +1349,7 @@ def ts_panel(p: dict) -> None:
         except Exception as e:
             st.info(f"Could not build the track record ({type(e).__name__}).")
     st.caption(f"Last checked {dt.datetime.now():%H:%M:%S}. Prices: Yahoo Finance (delayed). Positioning: CFTC, "
-               "managed money, updated twice a week. Pop-ups and Telegram alerts only work while this page is open.")
+               "managed money, updated twice a week.")
 
 
 ts_frag = st.fragment(run_every=120)(ts_panel) if hasattr(st, "fragment") else ts_panel

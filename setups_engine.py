@@ -2,11 +2,12 @@
 Trade setups engine
 ===================
 The rules behind the TRADE SETUPS section of the dashboard, with no screen code in it, so the same
-logic runs in the dashboard (cot_dashboard.py) and in the background alert checker (alert_worker.py).
+logic runs in the dashboard (cot_dashboard.py) and in the background paper-account worker (alert_worker.py).
 
 Needs: pip install yfinance pandas requests
 Not financial advice. Setups are screening signals, not predictions.
 """
+import csv
 import datetime as dt
 import io
 import json
@@ -56,7 +57,6 @@ SECTORS = ["Metals", "Energy", "Agriculture", "FX", "Stocks & bonds", "Crypto"]
 DEFAULT_PARAMS = dict(need=4, trend=True, reversal=True, completed_only=True, crowd_t=90, cap_t=10,
                       sectors=tuple(SECTORS))
 
-SEEN_FILE = Path(os.environ.get("SETUPS_SEEN_FILE", "setups_seen.json"))
 CFTC_URL = "https://www.cftc.gov/files/dea/history/fut_disagg_txt_{year}.zip"
 CACHE_DIR = Path("cot_cache")
 MM_COLS = ["M_Money_Positions_Long_All", "M_Money_Positions_Short_All"]
@@ -380,40 +380,6 @@ def backtest(close: pd.Series, state: pd.Series, horizon: int, short: bool) -> d
                 base=float(base.mean() * 100) if len(base) else None)
 
 
-def load_seen() -> set:
-    try:
-        return set(json.loads(SEEN_FILE.read_text()))
-    except Exception:
-        return set()
-
-
-def telegram_message(new: list) -> str:
-    return "New trade setups:\n" + "\n".join(
-        f"- {s['market']}: {SIDE[s['side']]}, {KIND[s['kind']].lower()} (grade {s['grade']}, "
-        f"{s['met']}/{s['avail']}) price {px(s['price'])}, invalidation {px(s['stop'])}" for s in new[:15])
-
-
-def announce(setups: list, telegram: bool = True) -> list:
-    """Returns the setups not announced before, remembers them, and (if the TELEGRAM_BOT_TOKEN and
-    TELEGRAM_CHAT_ID environment variables are set) sends them to Telegram once."""
-    seen = load_seen()
-    new = [s for s in setups if s["key"] not in seen]
-    if not new:
-        return []
-    tok, chat = os.environ.get("TELEGRAM_BOT_TOKEN"), os.environ.get("TELEGRAM_CHAT_ID")
-    if telegram and tok and chat:
-        try:
-            requests.post(f"https://api.telegram.org/bot{tok}/sendMessage",
-                          data={"chat_id": chat, "text": telegram_message(new)}, timeout=15)
-        except Exception:
-            pass
-    try:
-        SEEN_FILE.write_text(json.dumps(sorted(seen | {s["key"] for s in new})[-800:]))
-    except Exception:
-        pass
-    return new
-
-
 KEY_OUTLOOK = ["S&P 500", "US Dollar Index (DXY)", "Gold", "WTI Crude", "Bitcoin"]
 
 
@@ -426,28 +392,41 @@ def outlook(d: pd.DataFrame, cot=None, flow=None) -> dict:
     macd = close.ewm(span=12, adjust=False).mean() - close.ewm(span=26, adjust=False).mean()
     macd_sig = macd.ewm(span=9, adjust=False).mean()
     span = r["hi20"] - r["lo20"]
-    votes = [
-        1 if c > r["sma50"] else -1,
-        1 if c > r["sma200"] else -1,
-        1 if r["sma50"] > r["sma200"] else -1,
-        1 if c > r["sma10"] else -1,
-        1 if r["rsi"] > 55 else -1 if r["rsi"] < 45 else 0,
-        1 if macd.iloc[-1] > macd_sig.iloc[-1] else -1,
-    ]
+    votes, items = [], []
+
+    def add(text, v):
+        votes.append(v)
+        items.append((text, v))
+
+    add("Price above its 50-day average" if c > r["sma50"] else "Price below its 50-day average", 1 if c > r["sma50"] else -1)
+    add("Price above its 200-day average (long-term trend up)" if c > r["sma200"] else "Price below its 200-day average (long-term trend down)",
+        1 if c > r["sma200"] else -1)
+    add("50-day average above the 200-day" if r["sma50"] > r["sma200"] else "50-day average below the 200-day",
+        1 if r["sma50"] > r["sma200"] else -1)
+    add("Price above its 10-day average (short-term up)" if c > r["sma10"] else "Price below its 10-day average (short-term down)",
+        1 if c > r["sma10"] else -1)
+    v = 1 if r["rsi"] > 55 else -1 if r["rsi"] < 45 else 0
+    add(f"Momentum (RSI {r['rsi']:.0f}): " + ("strong" if v > 0 else "weak" if v < 0 else "neutral, between 45 and 55"), v)
+    v = 1 if macd.iloc[-1] > macd_sig.iloc[-1] else -1
+    add("MACD above its signal line (momentum rising)" if v > 0 else "MACD below its signal line (momentum falling)", v)
     if span > 0:
         pos = (c - r["lo20"]) / span
-        votes.append(1 if pos >= 0.6 else -1 if pos <= 0.4 else 0)
+        v = 1 if pos >= 0.6 else -1 if pos <= 0.4 else 0
+        add(f"Price in the {'upper' if v > 0 else 'lower' if v < 0 else 'middle'} part of its 20-day range ({pos * 100:.0f}%)", v)
     if flow is not None:
-        votes.append(1 if flow >= 0.25 else -1 if flow <= -0.25 else 0)
+        v = 1 if flow >= 0.25 else -1 if flow <= -0.25 else 0
+        add("Currency money flow " + ("positive" if v > 0 else "negative" if v < 0 else "neutral"), v)
     elif d["Volume"].tail(20).sum() > 0 and pd.notna(r["cmf20"]):
-        votes.append(1 if r["cmf20"] >= 0.05 else -1 if r["cmf20"] <= -0.05 else 0)
+        v = 1 if r["cmf20"] >= 0.05 else -1 if r["cmf20"] <= -0.05 else 0
+        add("Money flow (volume-weighted) " + ("coming in" if v > 0 else "going out" if v < 0 else "neutral"), v)
     if cot is not None:
-        votes.append(1 if cot["d_rank_2w"] >= 3 else -1 if cot["d_rank_2w"] <= -3 else 0)
+        v = 1 if cot["d_rank_2w"] >= 3 else -1 if cot["d_rank_2w"] <= -3 else 0
+        add("Big funds " + ("adding to long positions" if v > 0 else "cutting long positions / adding shorts" if v < 0 else "little changed") + " (last 2 weeks)", v)
     bull, bear, total = sum(v > 0 for v in votes), sum(v < 0 for v in votes), len(votes)
     net = (bull - bear) / total
     label = ("Bullish" if net >= 0.5 else "Leaning bullish" if net >= 0.2 else
              "Bearish" if net <= -0.5 else "Leaning bearish" if net <= -0.2 else "Neutral")
-    return dict(label=label, bull=bull, bear=bear, total=total, net=net)
+    return dict(label=label, bull=bull, bear=bear, total=total, net=net, items=items)
 
 
 def outlooks(prices: dict, cot: dict, completed_only: bool = True) -> dict:
@@ -476,3 +455,114 @@ def outlooks(prices: dict, cot: dict, completed_only: bool = True) -> dict:
                  sector=m["sector"], name=m["name"])
         out[m["name"]] = o
     return out
+
+
+# --------------------------------------------------------------------------
+# Paper account / live track record.
+# Every live setup the background worker sees becomes one simulated trade in track_record.csv.
+# Entry = the OPEN of the bar after the signal bar (no peeking). Stop and target are the setup's levels.
+# Exit at stop, target, or after MAX_HOLD_BARS bars (at the close). If one bar touches both stop and
+# target, the stop is assumed to have hit first. Each trade risks RISK_PER_TRADE of a virtual account.
+# No costs, no slippage. A simulation, not real trading.
+# --------------------------------------------------------------------------
+LEDGER_FILE = Path(os.environ.get("TRACK_RECORD_FILE", "track_record.csv"))
+LEDGER_COLS = ["key", "signal_bar", "market", "sector", "kind", "side", "grade", "score", "ref_price", "stop",
+               "target", "status", "entry_date", "entry", "exit_date", "exit", "r", "bars"]
+START_EQUITY, RISK_PER_TRADE, MAX_HOLD_BARS = 100000.0, 1000.0, 20
+ACTIVE, CLOSED = ("pending", "open"), ("stop", "target", "expired")
+_TICKER = {m["name"]: m["ticker"] for m in UNIVERSE}
+
+
+def ledger_load(path=None) -> list:
+    try:
+        with open(path or LEDGER_FILE, newline="", encoding="utf-8") as f:
+            return [{c: (row.get(c) or "") for c in LEDGER_COLS} for row in csv.DictReader(f)]
+    except Exception:
+        return []
+
+
+def ledger_save(rows: list, path=None) -> None:
+    with open(path or LEDGER_FILE, "w", newline="", encoding="utf-8") as f:
+        w = csv.DictWriter(f, fieldnames=LEDGER_COLS)
+        w.writeheader()
+        w.writerows(rows)
+
+
+def _simulate(row: dict, d: pd.DataFrame) -> dict:
+    """Plays one trade forward over the daily bars after its signal bar. Stateless: same data, same result."""
+    sgn = 1 if row["side"] == "long" else -1
+    stop, target, ref = float(row["stop"]), float(row["target"]), float(row["ref_price"])
+    risk = abs(ref - stop)
+    out = dict(status="pending", entry_date="", entry="", exit_date="", exit="", r="", bars="")
+    idx = d.index.tz_localize(None) if getattr(d.index, "tz", None) is not None else d.index
+    after = d[idx > pd.Timestamp(row["signal_bar"])]
+    if after.empty or risk <= 0:
+        return out
+    entry, n = None, 0
+    for ts, b in after.iterrows():
+        o, h, l, c = float(b["Open"]), float(b["High"]), float(b["Low"]), float(b["Close"])
+        if pd.isna(o) or pd.isna(h) or pd.isna(l) or pd.isna(c):
+            continue
+        day = f"{ts:%Y-%m-%d}"
+        if entry is None:
+            if (o - stop) * sgn <= 0 or (o - target) * sgn >= 0:     # already past a level at the open: no trade
+                out.update(status="skipped", entry_date=day)
+                return out
+            entry = o
+            out.update(status="open", entry_date=day, entry=round(o, 6))
+        n += 1
+        stop_hit = l <= stop if sgn > 0 else h >= stop
+        tgt_hit = h >= target if sgn > 0 else l <= target
+        if stop_hit:
+            ex, st = (o if (o - stop) * sgn <= 0 else stop), "stop"
+        elif tgt_hit:
+            ex, st = (o if (o - target) * sgn >= 0 else target), "target"
+        elif n >= MAX_HOLD_BARS:
+            ex, st = c, "expired"
+        else:
+            continue
+        out.update(status=st, exit_date=day, exit=round(ex, 6), r=round((ex - entry) * sgn / risk, 3), bars=n)
+        return out
+    out["bars"] = n
+    return out
+
+
+def _completed(raw: pd.DataFrame) -> pd.DataFrame:
+    return raw.iloc[:-1] if raw.index[-1].date() >= dt.date.today() else raw
+
+
+def ledger_update(prices: dict, setups: list, rows: list = None) -> tuple:
+    """Adds new setups as pending trades, plays every unfinished trade forward.
+    Returns (rows, newly_added, newly_closed)."""
+    rows = ledger_load() if rows is None else rows
+    have = {r["key"] for r in rows}
+    active = {(r["market"], r["side"]) for r in rows if r["status"] in ACTIVE}
+    added = []
+    for s in setups:
+        if s["key"] in have or (s["market"], s["side"]) in active:
+            continue
+        rows.append(dict(key=s["key"], signal_bar=f"{s['bar']:%Y-%m-%d}", market=s["market"], sector=s["sector"],
+                         kind=s["kind"], side=s["side"], grade=s["grade"], score=s["score"],
+                         ref_price=round(s["price"], 6), stop=round(s["stop"], 6), target=round(s["target"], 6),
+                         status="pending", entry_date="", entry="", exit_date="", exit="", r="", bars=""))
+        active.add((s["market"], s["side"]))
+        added.append(s)
+    closed = []
+    for r in rows:
+        if r["status"] not in ACTIVE:
+            continue
+        raw = prices.get(_TICKER.get(r["market"]))
+        if raw is None or len(raw) < 3:
+            continue
+        r.update(_simulate(r, _completed(raw)))
+        if r["status"] in CLOSED:
+            closed.append(r)
+    return rows, added, closed
+
+
+def ledger_frame(rows: list) -> pd.DataFrame:
+    df = pd.DataFrame(rows, columns=LEDGER_COLS)
+    for c in ("score", "ref_price", "stop", "target", "entry", "exit", "r", "bars"):
+        df[c] = pd.to_numeric(df[c], errors="coerce")
+    df["pnl"] = df["r"] * RISK_PER_TRADE
+    return df
