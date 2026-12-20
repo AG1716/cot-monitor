@@ -17,8 +17,11 @@ Prices: Yahoo Finance via yfinance, refreshed every 60s, typically delayed.
 Market indicators: S&P 500, Nasdaq, Dow, US 10-year yield, Dollar Index, VIX (Yahoo), real interest rate, central bank gold buying.
 Market outlook: a bullish-to-bearish gauge for every market, with the indicators behind it, plus a watchlist.
 Money flow: currency strength from 28 FX pairs, plus volume-based flow (Chaikin Money Flow).
+Access: optional Google sign-in with a free 7-day trial and one-person access codes (see ACCESS_SETUP.md).
+Daily updates: the author's notes with status tags and chart screenshots.
 """
 import datetime as dt
+import time
 import io
 import json
 import os
@@ -211,7 +214,24 @@ def load_year(year: int) -> pd.DataFrame:
     return df[["CFTC_Contract_Market_Code", "report_date", "Open_Interest_All"] + GROUP_COLS]
 
 
-@st.cache_data(ttl=3600, show_spinner="Downloading CFTC data...")
+def sess_cache(ttl=None, show_spinner=True):
+    """Like st.cache_data, but a person pressing Refresh gets fresh data on THEIR screen only.
+    Everyone normally shares one cache (fast, one download for all). Refresh gives that person a private
+    key, so their data is re-downloaded and nobody else's screen or cache is touched."""
+    def deco(f):
+        import functools
+        @st.cache_data(ttl=ttl, show_spinner=show_spinner, max_entries=40)
+        def inner(rv, *a, **k):
+            return f(*a, **k)
+        @functools.wraps(f)
+        def wrapper(*a, **k):
+            return inner(st.session_state.get("refresh_key", 0), *a, **k)
+        wrapper.clear = inner.clear
+        return wrapper
+    return deco
+
+
+@sess_cache(ttl=3600, show_spinner="Downloading CFTC data...")
 def get_raw(n_years: int):
     this_year = dt.date.today().year
     frames, failed = [], []
@@ -228,7 +248,7 @@ def get_raw(n_years: int):
     return raw, failed
 
 
-@st.cache_data(ttl=3600, show_spinner=False)
+@sess_cache(ttl=3600, show_spinner=False)
 def get_group(group: str, years: int):
     """Per-market metrics for one trader group over a lookback window.
     The CFTC now publishes twice a week, so every 'one week ago' style comparison
@@ -292,7 +312,7 @@ def get_group(group: str, years: int):
     return out, failed
 
 
-@st.cache_data(ttl=60)
+@sess_cache(ttl=60)
 def get_quotes() -> pd.DataFrame:
     raw = yf.download(list(TICKERS.values()), period="7d", interval="1d",
                       group_by="ticker", progress=False, auto_adjust=True)
@@ -310,7 +330,7 @@ def get_quotes() -> pd.DataFrame:
     return pd.DataFrame(rows).set_index("market")
 
 
-@st.cache_data(ttl=3600, show_spinner=False)
+@sess_cache(ttl=3600, show_spinner=False)
 def get_all_history(start: str) -> dict:
     raw = yf.download(list(TICKERS.values()), start=start, interval="1d",
                       group_by="ticker", progress=False, auto_adjust=True)
@@ -336,7 +356,7 @@ def _fix_yield(ticker: str, s: pd.Series) -> pd.Series:
     return s / 10 if ticker == "^TNX" and len(s) and float(s.median()) > 20 else s
 
 
-@st.cache_data(ttl=3600, show_spinner=False)
+@sess_cache(ttl=3600, show_spinner=False)
 def get_indicator_history() -> dict:
     start = (dt.date.today() - dt.timedelta(days=760)).isoformat()
     raw = yf.download([i["ticker"] for i in INDICATORS], start=start, interval="1d",
@@ -516,7 +536,7 @@ def _cpi_yoy():
     return None, ""
 
 
-@st.cache_data(ttl=900, show_spinner=False)
+@sess_cache(ttl=900, show_spinner=False)
 def get_real_rates(infl_manual: float = 0.0) -> tuple:
     """Real interest rate = policy rate - inflation. Returns (series or None, detail text, note text)."""
     _ERRS.clear()
@@ -590,7 +610,7 @@ def cb_status(ser) -> str:
     return txt
 
 
-@st.cache_data(ttl=60)
+@sess_cache(ttl=60)
 def get_indicator_quotes() -> dict:
     raw = yf.download([i["ticker"] for i in INDICATORS], period="7d", interval="1d",
                       group_by="ticker", progress=False, auto_adjust=True)
@@ -728,7 +748,7 @@ def indicator_charts(hist: dict, days: int) -> None:
 ind_fragment = st.fragment(run_every=60)(indicator_values) if hasattr(st, "fragment") else indicator_values
 
 
-@st.cache_data(ttl=60, show_spinner=False)
+@sess_cache(ttl=60, show_spinner=False)
 def get_fx_hourly() -> pd.DataFrame:
     tickers = [f"{b}{q}=X" for b, q in FX_PAIRS]
     raw = yf.download(tickers, period="5d", interval="1h", group_by="ticker",
@@ -788,7 +808,7 @@ def flow_label(cmf: float):
     return "Balanced", "#7a7a7a"
 
 
-@st.cache_data(ttl=300, show_spinner=False)
+@sess_cache(ttl=300, show_spinner=False)
 def get_flow_table() -> pd.DataFrame:
     assets = [(m[0], m[3], "Commodities") for m in MARKETS] + FLOW_EXTRA
     raw = yf.download([a[1] for a in assets], period="3mo", interval="1d", group_by="ticker",
@@ -1074,12 +1094,12 @@ TS_UNIVERSE, TS_SECTORS = eng.UNIVERSE, eng.SECTORS
 ts_px = eng.px
 
 
-@st.cache_data(ttl=300, show_spinner="Loading prices for every market...")
+@sess_cache(ttl=300, show_spinner="Loading prices for every market...")
 def ts_get_prices(tickers: tuple) -> dict:
     return eng.get_prices(tickers)
 
 
-@st.cache_data(ttl=3600, show_spinner=False)
+@sess_cache(ttl=3600, show_spinner=False)
 def ts_get_cot() -> dict:
     """Funds' (managed money) positioning rank and its change over about 2 weeks, from the CFTC data above."""
     grp, _ = get_group("Managed Money", 2)
@@ -1161,6 +1181,8 @@ def ts_watch_save(names: list) -> None:
         st.query_params["watch"] = "|".join(names)
     except Exception:
         pass
+    if st.session_state.get("acc_role") == "member":
+        return                      # followers only change their own view, never the saved default
     try:
         Path("watchlist.json").write_text(json.dumps(names))
     except Exception:
@@ -1220,6 +1242,604 @@ def ts_panel(p: dict) -> None:
 ts_frag = st.fragment(run_every=120)(ts_panel) if hasattr(st, "fragment") else ts_panel
 
 
+# ==========================================================================
+# Access control (free 7-day trial, then a one-person access code), the admin panel,
+# and the Daily updates tab. Everything that is saved lives in one store: a Google Sheet when
+# it is connected, otherwise files next to the dashboard.
+# ==========================================================================
+import hashlib
+import hmac
+import html as _html
+import math
+import secrets as _secrets
+import time
+
+ACC_TRIAL_DAYS = 7
+ACC_USER_COLS = ["email", "name", "first_seen", "member_until", "status"]
+ACC_CODE_COLS = ["cid", "hash", "note", "days", "created", "redeemed_by", "redeemed_at", "expires_at", "status"]
+DU_STATUS = ["Open", "Update", "Closed", "Note"]
+DU_COLORS = {"Open": "#2e8b57", "Update": "#d98e04", "Closed": "#6b7280", "Note": "#3b6fb6"}
+DU_PKT = dt.timezone(dt.timedelta(hours=5))
+DU_POST_COLS = ["id", "created", "market", "status", "title", "note", "image"]
+DU_IMG_COLS = ["ref", "part", "data"]
+DU_TABLES = {"posts": DU_POST_COLS, "users": ACC_USER_COLS, "codes": ACC_CODE_COLS}
+DU_FILES = {"posts": "daily_updates.csv", "users": "users.csv", "codes": "codes.csv"}
+DU_MAX_IMAGE = 5 * 1024 * 1024
+DU_CHUNK = 45000          # a Google Sheets cell holds at most 50,000 characters
+DISCLAIMER = ("Educational information only. Nothing here is investment advice, a recommendation, or a signal to buy or sell. "
+              "No result is guaranteed, and trading carries a risk of loss.")
+
+
+def du_secret(key: str, default=None):
+    """A setting from Streamlit secrets (online) or an environment variable (on your PC)."""
+    try:
+        v = st.secrets[key]
+        return v if v not in (None, "") else default
+    except Exception:
+        return os.environ.get(key.upper(), default)
+
+
+def du_flag(key: str) -> bool:
+    return str(du_secret(key, "")).strip().lower() in ("1", "true", "yes", "on")
+
+
+def du_hash(code: str) -> str:
+    return hashlib.sha256(code.strip().upper().encode("utf-8")).hexdigest()
+
+
+def acc_now() -> dt.datetime:
+    return dt.datetime.now(dt.timezone.utc)
+
+
+def acc_iso(t: dt.datetime) -> str:
+    return t.astimezone(dt.timezone.utc).isoformat(timespec="seconds")
+
+
+def acc_parse(s):
+    try:
+        t = dt.datetime.fromisoformat(str(s))
+        return t if t.tzinfo else t.replace(tzinfo=dt.timezone.utc)
+    except Exception:
+        return None
+
+
+# ---------------------------------------------------------------- storage ----
+class DuLocalStore:
+    """Keeps everything in files next to the dashboard (daily_updates.csv, users.csv, codes.csv, update_images/).
+    Fine on your own PC. On the free Streamlit hosting these files are lost whenever the app restarts."""
+    label = "files on this computer"
+    persistent = False
+
+    def __init__(self):
+        self.base = Path(".")
+        self.img = self.base / "update_images"
+
+    def _read(self, name, cols):
+        f = self.base / name
+        if not f.exists():
+            return []
+        d = pd.read_csv(f, dtype=str).fillna("")
+        for c in cols:
+            if c not in d.columns:
+                d[c] = ""
+        return d[cols].to_dict("records")
+
+    def _write(self, name, cols, rows):
+        pd.DataFrame(rows, columns=cols).to_csv(self.base / name, index=False)
+
+    # generic table access (posts, users, codes)
+    def rows(self, t):
+        return self._read(DU_FILES[t], DU_TABLES[t])
+
+    def append(self, t, row):
+        rs = self.rows(t)
+        rs.append({c: str(row.get(c, "")) for c in DU_TABLES[t]})
+        self._write(DU_FILES[t], DU_TABLES[t], rs)
+
+    def update(self, t, key, val, fields):
+        rs = self.rows(t)
+        for r in rs:
+            if r[key] == val:
+                r.update({k: str(v) for k, v in fields.items()})
+        self._write(DU_FILES[t], DU_TABLES[t], rs)
+
+    def delete(self, t, key, val):
+        self._write(DU_FILES[t], DU_TABLES[t], [r for r in self.rows(t) if r[key] != val])
+
+    # Daily updates
+    def posts(self):
+        return sorted(self.rows("posts"), key=lambda r: r["created"], reverse=True)
+
+    def add_post(self, market, status, title, note, image_bytes=None, image_ext="png"):
+        pid = _secrets.token_hex(4)
+        ref = ""
+        if image_bytes:
+            self.img.mkdir(exist_ok=True)
+            ref = f"{pid}.{image_ext}"
+            (self.img / ref).write_bytes(image_bytes)
+        self.append("posts", dict(id=pid, created=dt.datetime.now(dt.timezone.utc).isoformat(timespec="milliseconds"),
+                                  market=market, status=status, title=title, note=note, image=ref))
+
+    def delete_post(self, pid):
+        self.delete("posts", "id", pid)
+
+    def image(self, ref):
+        f = self.img / ref
+        return f.read_bytes() if ref and f.exists() else None
+
+
+def du_shrink(image_bytes: bytes) -> bytes:
+    """Screenshots are shrunk to a JPEG of about 1400 px wide so that they fit in the sheet."""
+    from PIL import Image
+    im = Image.open(io.BytesIO(image_bytes)).convert("RGB")
+    if im.width > 1400:
+        im = im.resize((1400, int(im.height * 1400 / im.width)))
+    for q in (78, 65, 50, 40):
+        out = io.BytesIO()
+        im.save(out, format="JPEG", quality=q, optimize=True)
+        if out.tell() <= 380_000:
+            break
+    return out.getvalue()
+
+
+class DuSheetsStore(DuLocalStore):
+    """Keeps everything in a Google Sheet (worksheets 'posts', 'users', 'codes', 'images') through a service account.
+    Screenshots are stored in the sheet as text, so no Google Drive is needed. Data survives app restarts."""
+    label = "your Google Sheet"
+    persistent = True
+
+    def __init__(self, info: dict, sheet_id: str):
+        import gspread
+        from google.oauth2.service_account import Credentials
+        creds = Credentials.from_service_account_info(dict(info), scopes=["https://www.googleapis.com/auth/spreadsheets"])
+        self.sh = gspread.authorize(creds).open_by_key(sheet_id)
+        self.ws = {t: self._ws(t, cols) for t, cols in DU_TABLES.items()}
+        self.ws_img = self._ws("images", DU_IMG_COLS)
+
+    def _ws(self, title, cols):
+        try:
+            ws = self.sh.worksheet(title)
+        except Exception:
+            ws = self.sh.add_worksheet(title=title, rows=1000, cols=len(cols))
+        if ws.row_values(1) != cols:
+            ws.update(values=[cols], range_name="A1")
+        return ws
+
+    @staticmethod
+    def _records(ws):
+        # numericise_ignore keeps ids such as 00123456 as text instead of turning them into numbers
+        return ws.get_all_records(default_blank="", numericise_ignore=["all"])
+
+    def rows(self, t):
+        return [{c: str(r.get(c, "")) for c in DU_TABLES[t]} for r in self._records(self.ws[t])]
+
+    def append(self, t, row):
+        self.ws[t].append_row([str(row.get(c, "")) for c in DU_TABLES[t]], value_input_option="RAW")
+
+    def update(self, t, key, val, fields):
+        cols = DU_TABLES[t]
+        for i, r in enumerate(self._records(self.ws[t]), start=2):
+            if str(r.get(key)) == val:
+                new = [str(fields.get(c, r.get(c, ""))) for c in cols]
+                self.ws[t].update(values=[new], range_name=f"A{i}", value_input_option="RAW")
+                return
+
+    def delete(self, t, key, val):
+        for i, r in enumerate(self._records(self.ws[t]), start=2):
+            if str(r.get(key)) == val:
+                self.ws[t].delete_rows(i)
+                return
+
+    def add_post(self, market, status, title, note, image_bytes=None, image_ext="png"):
+        import base64
+        pid = _secrets.token_hex(4)
+        ref = ""
+        if image_bytes:
+            b64 = base64.b64encode(du_shrink(image_bytes)).decode("ascii")
+            parts = [b64[i:i + DU_CHUNK] for i in range(0, len(b64), DU_CHUNK)]
+            self.ws_img.append_rows([[pid, str(k), c] for k, c in enumerate(parts)], value_input_option="RAW")
+            ref = pid
+        self.append("posts", dict(id=pid, created=dt.datetime.now(dt.timezone.utc).isoformat(timespec="milliseconds"),
+                                  market=market, status=status, title=title, note=note, image=ref))
+
+    def delete_post(self, pid):
+        for r in self.rows("posts"):
+            if r["id"] == pid and r["image"]:
+                rows = [i for i, v in enumerate(self.ws_img.get_all_values(), start=1) if i > 1 and v and v[0] == r["image"]]
+                if rows:
+                    self.ws_img.delete_rows(min(rows), max(rows))
+        self.delete("posts", "id", pid)
+
+    def all_images(self) -> dict:
+        """Every screenshot in one read, as {post id: image bytes}."""
+        import base64
+        parts = {}
+        for v in self.ws_img.get_all_values()[1:]:
+            if len(v) >= 3 and v[0]:
+                parts.setdefault(v[0], []).append((int(v[1]), v[2]))
+        return {ref: base64.b64decode("".join(c for _, c in sorted(p))) for ref, p in parts.items()}
+
+    def image(self, ref):
+        return self.all_images().get(ref) if ref else None
+
+
+@st.cache_resource(show_spinner=False)
+def du_store():
+    """Google Sheet if its settings are present, otherwise files on this computer."""
+    info, sheet_id = du_secret("gcp_service_account"), du_secret("updates_sheet_id")
+    if info and sheet_id:
+        try:
+            return DuSheetsStore(info, sheet_id), ""
+        except Exception as e:
+            return DuLocalStore(), f"Could not connect to Google ({type(e).__name__}: {str(e)[:120]}). Using local files instead."
+    return DuLocalStore(), ""
+
+
+@st.cache_data(ttl=600, show_spinner=False)
+def du_images_all():
+    """All screenshots at once (one read of the sheet), so that a page of posts does not hit Google once per image."""
+    store = du_store()[0]
+    return store.all_images() if hasattr(store, "all_images") else {}
+
+
+def du_image(ref):
+    store = du_store()[0]
+    if hasattr(store, "all_images"):
+        return du_images_all().get(ref)
+    return store.image(ref)
+
+
+@st.cache_data(ttl=30, show_spinner=False)
+def acc_users_cached():
+    return du_store()[0].rows("users")
+
+
+# ------------------------------------------------------------ access rules ----
+def acc_state(u: dict, now: dt.datetime):
+    """The access state of one user: ('trial'|'member', days left) when allowed, otherwise
+    ('trial_ended'|'sub_ended'|'blocked', 0)."""
+    if u.get("status") == "blocked":
+        return "blocked", 0
+    until = acc_parse(u.get("member_until"))
+    if until is not None:
+        if until > now:
+            return "member", max(1, math.ceil((until - now).total_seconds() / 86400))
+        return "sub_ended", 0
+    start = acc_parse(u.get("first_seen")) or now
+    end = start + dt.timedelta(days=ACC_TRIAL_DAYS)
+    if now < end:
+        return "trial", max(1, math.ceil((end - now).total_seconds() / 86400))
+    return "trial_ended", 0
+
+
+def acc_get_or_create(store, email: str, name: str, now: dt.datetime) -> dict:
+    email = email.strip().lower()
+    for r in acc_users_cached():
+        if r["email"] == email:
+            return r
+    for r in store.rows("users"):            # not in the cache yet: look again before creating a new trial
+        if r["email"] == email:
+            acc_users_cached.clear()
+            return r
+    row = dict(email=email, name=name or "", first_seen=acc_iso(now), member_until="", status="")
+    store.append("users", row)
+    acc_users_cached.clear()
+    return row
+
+
+def acc_new_code(store, note: str, days: int, now: dt.datetime) -> str:
+    code = "-".join(_secrets.token_hex(2).upper() for _ in range(3))
+    store.append("codes", dict(cid=_secrets.token_hex(4), hash=du_hash(code), note=note, days=int(days),
+                               created=acc_iso(now), redeemed_by="", redeemed_at="", expires_at="", status=""))
+    return code
+
+
+def acc_redeem(store, email: str, code: str, now: dt.datetime):
+    """One code works for one account only: the first account that enters it keeps it."""
+    email = email.strip().lower()
+    h = du_hash(code)
+    row = next((r for r in store.rows("codes") if hmac.compare_digest(r["hash"], h)), None)
+    if row is None:
+        return False, "That code is not valid."
+    if row["status"] == "revoked":
+        return False, "This code has been cancelled."
+    if row["redeemed_by"] and row["redeemed_by"] != email:
+        return False, "This code is already in use on another account."
+    exp = acc_parse(row["expires_at"])
+    if row["redeemed_by"] == email:
+        if exp and exp > now:
+            return True, "This code is already active on your account."
+        return False, "This code has expired."
+    user = next((u for u in store.rows("users") if u["email"] == email), None)
+    base = now
+    cur = acc_parse(user["member_until"]) if user else None
+    if cur and cur > now:
+        base = cur                              # a new code adds to the time that is left
+    new_end = base + dt.timedelta(days=int(row["days"]))
+    store.update("codes", "cid", row["cid"], dict(redeemed_by=email, redeemed_at=acc_iso(now), expires_at=acc_iso(new_end)))
+    check = next((r for r in store.rows("codes") if r["cid"] == row["cid"]), None)
+    if not check or check["redeemed_by"] != email:  # someone else took it at the same moment
+        return False, "This code is already in use on another account."
+    store.update("users", "email", email, dict(member_until=acc_iso(new_end)))
+    acc_users_cached.clear()
+    return True, f"Code accepted. Your access runs until {new_end.astimezone(DU_PKT):%d %b %Y}."
+
+
+def acc_admins() -> set:
+    v = du_secret("admin_emails", "")
+    items = v if isinstance(v, (list, tuple)) else str(v).split(",")
+    return {str(x).strip().lower() for x in items if str(x).strip()}
+
+
+HIDE_SIDEBAR_CSS = """<style>
+[data-testid="stSidebar"], [data-testid="stSidebarCollapsedControl"], [data-testid="collapsedControl"],
+[data-testid="stSidebarCollapseButton"] {display:none !important;}
+</style>"""
+
+FAB_CSS = """<style>
+.st-key-fab_refresh {position:fixed; right:18px; bottom:20px; z-index:99999; width:auto !important;}
+.st-key-fab_refresh button {border-radius:999px; padding:.55rem 1.05rem; font-weight:700;
+    box-shadow:0 4px 14px rgba(0,0,0,.35); border:1px solid rgba(255,255,255,.25);}
+@media (max-width:640px){ .st-key-fab_refresh {right:12px; bottom:14px;} }
+</style>"""
+
+
+def access_gate() -> None:
+    """Runs first. With require_login on, nothing else is shown until the person has signed in with Google and
+    is inside their free trial or has a valid code. Sets st.session_state['acc_role'] to 'admin', 'member', or
+    None when sign-in is switched off (as on your own PC)."""
+    if not du_flag("require_login"):
+        st.session_state["acc_role"] = None
+        return
+    if not hasattr(st, "login") or not du_secret("auth"):
+        st.title("Commodity Positioning Monitor")
+        st.error("Sign-in is switched on but not set up yet. The author needs to add the Google sign-in settings "
+                 "(see ACCESS_SETUP.md).")
+        st.stop()
+    if not getattr(st.user, "is_logged_in", False):
+        st.title("Commodity Positioning Monitor")
+        st.write(f"Sign in with your Google account to start your free {ACC_TRIAL_DAYS}-day trial, or to use your access code.")
+        st.button("Sign in with Google", on_click=st.login, type="primary")
+        st.caption(DISCLAIMER)
+        st.stop()
+    email = str(getattr(st.user, "email", "") or "").strip().lower()
+    verified = getattr(st.user, "email_verified", True)
+    if not email or verified is False:
+        st.title("Commodity Positioning Monitor")
+        st.error("Your Google account has no verified email address, so it cannot be used here.")
+        st.button("Sign out", on_click=st.logout)
+        st.stop()
+    name = str(getattr(st.user, "name", "") or "")
+    st.session_state["acc_email"] = email
+    if email in acc_admins():
+        st.session_state["acc_role"] = "admin"
+        st.sidebar.caption(f"Signed in as {email} (author)")
+        st.sidebar.button("Sign out", on_click=st.logout, key="acc_out")
+        return
+    store = du_store()[0]
+    now = acc_now()
+    user = acc_get_or_create(store, email, name, now)
+    state, left = acc_state(user, now)
+    if state in ("trial", "member"):
+        st.session_state["acc_role"] = "member"
+        st.markdown(HIDE_SIDEBAR_CSS, unsafe_allow_html=True)     # settings are for the author only
+        what = (f"Free trial: {left} day{'s' if left != 1 else ''} left" if state == "trial"
+                else f"Access active: {left} day{'s' if left != 1 else ''} left")
+        c_a, c_b = st.columns([6, 1])
+        c_a.caption(f"Signed in as {email} · {what}")
+        c_b.button("Sign out", on_click=st.logout, key="acc_out")
+        if state == "trial" and left <= 2:
+            st.warning(f"Your free trial ends in {left} day{'s' if left != 1 else ''}. "
+                       "Ask the author for an access code to keep going.")
+        elif state == "member" and left <= 3:
+            st.warning(f"Your access ends in {left} day{'s' if left != 1 else ''}. Ask the author for a new code to extend it.")
+        return
+    # locked
+    st.session_state["acc_role"] = None
+    st.title("Commodity Positioning Monitor")
+    msg = {"trial_ended": "Your free trial has ended.", "sub_ended": "Your subscription has ended.",
+           "blocked": "Your access has been turned off."}[state]
+    st.error(msg)
+    st.write(du_secret("contact_text", "To continue, contact the author to get an access code."))
+    if state != "blocked":
+        with st.form("acc_code"):
+            code = st.text_input("Access code")
+            go_ = st.form_submit_button("Unlock")
+        if go_ and code.strip():
+            tries = st.session_state.get("acc_tries", 0)
+            if tries >= 5:
+                st.error("Too many wrong codes. Reload the page and try again later.")
+            else:
+                ok, text = acc_redeem(store, email, code, now)
+                if ok:
+                    st.rerun()
+                st.session_state["acc_tries"] = tries + 1
+                time.sleep(1)
+                st.error(text)
+    st.caption(f"Signed in as {email}")
+    st.button("Sign out", on_click=st.logout, key="acc_out2")
+    st.caption(DISCLAIMER)
+    st.stop()
+
+
+# --------------------------------------------------------------- admin tab ----
+def acc_status_text(u: dict, now: dt.datetime) -> str:
+    s, left = acc_state(u, now)
+    return {"trial": f"Trial, {left} day(s) left", "member": f"Active, {left} day(s) left",
+            "trial_ended": "Trial ended", "sub_ended": "Subscription ended", "blocked": "Blocked"}[s]
+
+
+def acc_admin_panel() -> None:
+    st.subheader("Admin")
+    store, warn = du_store()
+    if warn:
+        st.warning(warn)
+    if not store.persistent:
+        st.warning("Users and codes are saved as files here. On the free online hosting they are erased whenever the app "
+                   "restarts, so trials would start again and codes would be forgotten. Connect the Google Sheet "
+                   "(ACCESS_SETUP.md) before you invite anyone.")
+    now = acc_now()
+    users, codes = store.rows("users"), store.rows("codes")
+    states = [acc_state(u, now)[0] for u in users]
+    c1, c2, c3, c4 = st.columns(4)
+    c1.metric("People signed up", len(users))
+    c2.metric("In free trial", states.count("trial"))
+    c3.metric("With active access", states.count("member"))
+    c4.metric("Codes unused", sum(1 for c in codes if not c["redeemed_by"] and c["status"] != "revoked"))
+
+    st.markdown("#### Create an access code")
+    with st.form("acc_newcode", clear_on_submit=True):
+        a, b = st.columns([3, 1])
+        note = a.text_input("Who is it for (your note)")
+        days = b.number_input("Days of access", min_value=1, max_value=730, value=30)
+        made = st.form_submit_button("Create code")
+    if made:
+        code = acc_new_code(store, note.strip(), days, now)
+        st.success(f"Code: **{code}**  \nSend it to the person. It works for one account only and is shown just this once "
+                   "(it is stored in scrambled form). The days start when they enter it.")
+    st.markdown("#### Codes")
+    if not codes:
+        st.caption("No codes yet.")
+    for c in sorted(codes, key=lambda r: r["created"], reverse=True):
+        exp = acc_parse(c["expires_at"])
+        if c["status"] == "revoked":
+            stat = "Cancelled"
+        elif not c["redeemed_by"]:
+            stat = "Unused"
+        else:
+            stat = f"Used by {c['redeemed_by']}, " + ("active until " if exp and exp > now else "ended ") + \
+                   (f"{exp.astimezone(DU_PKT):%d %b %Y}" if exp else "")
+        a, b, d = st.columns([3, 5, 1])
+        a.write(f"{c['note'] or '(no note)'} · {c['days']} days")
+        b.write(stat)
+        if c["status"] != "revoked" and d.button("Cancel", key=f"rc_{c['cid']}"):
+            store.update("codes", "cid", c["cid"], dict(status="revoked"))
+            if c["redeemed_by"]:
+                store.update("users", "email", c["redeemed_by"], dict(member_until=acc_iso(now)))
+            acc_users_cached.clear()
+            st.rerun()
+    st.markdown("#### People")
+    if users:
+        st.dataframe(pd.DataFrame([{"Email": u["email"], "Name": u["name"], "Signed up": u["first_seen"][:10],
+                                    "Status": acc_status_text(u, now)} for u in users]), hide_index=True)
+        pick = st.selectbox("Manage a person", [u["email"] for u in users], key="acc_pick")
+        a, b, d = st.columns(3)
+        if a.button("Block"):
+            store.update("users", "email", pick, dict(status="blocked"))
+            acc_users_cached.clear()
+            st.rerun()
+        if b.button("Unblock"):
+            store.update("users", "email", pick, dict(status=""))
+            acc_users_cached.clear()
+            st.rerun()
+        extra = d.number_input("Add days", min_value=1, max_value=365, value=7, key="acc_extra")
+        if st.button("Add these days of access"):
+            u = next(x for x in users if x["email"] == pick)
+            cur = acc_parse(u["member_until"])
+            base = cur if cur and cur > now else now
+            store.update("users", "email", pick, dict(member_until=acc_iso(base + dt.timedelta(days=int(extra)))))
+            acc_users_cached.clear()
+            st.rerun()
+    else:
+        st.caption("Nobody has signed up yet.")
+
+
+# ----------------------------------------------------------- daily updates ----
+def du_show_post(store, p: dict, admin: bool) -> None:
+    try:
+        when = dt.datetime.fromisoformat(p["created"]).astimezone(DU_PKT).strftime("%d %b %Y, %H:%M PKT")
+    except Exception:
+        when = p["created"]
+    col = DU_COLORS.get(p["status"], "#6b7280")
+    esc = _html.escape
+    with st.container(border=True):
+        st.markdown(
+            f'<span style="background:{col};color:#fff;border-radius:6px;padding:2px 9px;font-size:.75rem;font-weight:700">'
+            f'{esc(p["status"])}</span> &nbsp;<b>{esc(p["market"])}</b> &nbsp;<span style="opacity:.6;font-size:.8rem">{when}</span>',
+            unsafe_allow_html=True)
+        if p["title"]:
+            st.markdown(f'<div style="font-size:1.1rem;font-weight:700;margin:6px 0 2px">{esc(p["title"])}</div>', unsafe_allow_html=True)
+        if p["note"]:
+            st.markdown(esc(p["note"]).replace("\n", "  \n"))
+        if p["image"]:
+            img = du_image(p["image"])
+            if img:
+                st.image(img)
+            else:
+                st.caption("(screenshot not available)")
+        if admin:
+            if st.session_state.get("du_del") == p["id"]:
+                a, b, _ = st.columns([1, 1, 4])
+                if a.button("Yes, delete", key=f"dy_{p['id']}"):
+                    store.delete_post(p["id"])
+                    st.session_state.pop("du_del", None)
+                    du_images_all.clear()
+                    st.rerun()
+                if b.button("Cancel", key=f"dn_{p['id']}"):
+                    st.session_state.pop("du_del", None)
+                    st.rerun()
+            elif st.button("Delete", key=f"d_{p['id']}"):
+                st.session_state["du_del"] = p["id"]
+                st.rerun()
+
+
+def daily_updates_panel() -> None:
+    st.subheader("Daily updates")
+    st.caption("The author's notes and market commentary. Educational commentary only: not personal investment advice, "
+               "not a recommendation, and no result is guaranteed. Trading carries a risk of loss.")
+    role = st.session_state.get("acc_role")
+    admin = role == "admin" or (role is None and du_flag("local_admin"))
+    if role is None and not admin:
+        st.info("This tab is available once sign-in is switched on (see ACCESS_SETUP.md).")
+        return
+    store, warn = du_store()
+    if warn:
+        st.warning(warn)
+    if admin and not store.persistent:
+        st.warning("Posts are saved as files here. On the free online hosting they are erased whenever the app restarts. "
+                   "Connect the Google Sheet (ACCESS_SETUP.md) to keep them.")
+    if admin:
+        with st.expander("Post an update", expanded=not store.posts()):
+            with st.form("du_new", clear_on_submit=True):
+                names = ["General"] + [m["name"] for m in eng.UNIVERSE]
+                c1, c2 = st.columns(2)
+                market = c1.selectbox("Market", names)
+                status = c2.selectbox("Status", DU_STATUS)
+                title = st.text_input("Title", max_chars=120)
+                note = st.text_area("Note", height=140, max_chars=4000)
+                shot = st.file_uploader("Chart screenshot (optional)", type=["png", "jpg", "jpeg"])
+                sent = st.form_submit_button("Publish")
+            if sent:
+                if not title.strip() and not note.strip():
+                    st.error("Write a title or a note first.")
+                elif shot is not None and shot.size > DU_MAX_IMAGE:
+                    st.error("The screenshot is larger than 5 MB. Use a smaller image.")
+                else:
+                    ext = (shot.name.rsplit(".", 1)[-1].lower() if shot is not None else "png")
+                    try:
+                        store.add_post(market, status, title.strip(), note.strip(), shot.getvalue() if shot is not None else None, ext)
+                        du_images_all.clear()
+                        st.success("Published.")
+                        st.rerun()
+                    except Exception as e:
+                        st.error(f"Could not save the post ({type(e).__name__}: {str(e)[:150]}).")
+    posts = store.posts()
+    if not posts:
+        st.info("No updates yet.")
+        return
+    f1, f2 = st.columns(2)
+    mk = f1.selectbox("Market", ["All markets"] + sorted({p["market"] for p in posts}), key="du_f_mk")
+    stt = f2.selectbox("Status", ["All"] + DU_STATUS, key="du_f_st")
+    shown = [p for p in posts if (mk == "All markets" or p["market"] == mk) and (stt == "All" or p["status"] == stt)]
+    limit = 30 if not st.checkbox("Show all older updates", key="du_all") else len(shown)
+    for p in shown[:limit]:
+        du_show_post(store, p, admin)
+    if len(shown) > limit:
+        st.caption(f"{len(shown) - limit} older updates hidden.")
+
+
+
+
 # --------------------------------------------------------------------------
 # Page
 # --------------------------------------------------------------------------
@@ -1228,18 +1848,47 @@ st.set_page_config(page_title="Commodity Positioning Monitor", page_icon="📊",
 st.markdown(CSS, unsafe_allow_html=True)
 st.markdown(TS_CSS, unsafe_allow_html=True)
 
-st.sidebar.header("Settings")
-years = st.sidebar.slider("Lookback window (years)", 1, 5, 2)
-crowd_t = st.sidebar.slider("Crowded at or above", 76, 99, 90)
-cap_t = st.sidebar.slider("Capitulation at or below", 1, 24, 10)
-show_price = st.sidebar.checkbox("Show price on charts", value=True)
-infl_manual = st.sidebar.number_input("Inflation % for the real rate (only used if online CPI data fails; 0 = off)",
-                                      min_value=0.0, max_value=15.0, value=0.0, step=0.1)
-show_indicators = show_flow = show_ts = True   # each section now has its own tab
-sort_by = st.sidebar.selectbox("Sort cards by", [
-    "Default order", "Rank: high to low", "Rank: low to high", "Biggest weekly move", "A to Z"])
-if st.sidebar.button("Refresh data now"):
-    st.cache_data.clear()
+access_gate()   # trial / access code / admin; does nothing unless require_login is switched on
+
+if st.session_state.get("acc_role") == "member":
+    # followers: the settings bar is hidden; they see the author's defaults and cannot change them
+    years, crowd_t, cap_t, show_price, infl_manual = 2, 90, 10, True, 0.0
+    show_indicators = show_flow = show_ts = True
+    sort_by = "Default order"
+else:
+    st.sidebar.header("Settings")
+    years = st.sidebar.slider("Lookback window (years)", 1, 5, 2)
+    crowd_t = st.sidebar.slider("Crowded at or above", 76, 99, 90)
+    cap_t = st.sidebar.slider("Capitulation at or below", 1, 24, 10)
+    show_price = st.sidebar.checkbox("Show price on charts", value=True)
+    infl_manual = st.sidebar.number_input("Inflation % for the real rate (only used if online CPI data fails; 0 = off)",
+                                          min_value=0.0, max_value=15.0, value=0.0, step=0.1)
+    show_indicators = show_flow = show_ts = True   # each section now has its own tab
+    sort_by = st.sidebar.selectbox("Sort cards by", [
+        "Default order", "Rank: high to low", "Rank: low to high", "Biggest weekly move", "A to Z"])
+    if st.sidebar.button("Refresh data now (everyone)"):
+        st.cache_data.clear()
+
+# floating refresh button: reloads the data for THIS screen only (shared cache is not touched)
+st.markdown(FAB_CSS, unsafe_allow_html=True)
+REFRESH_WAIT = 60          # seconds a follower must wait between refreshes (the author is exempt)
+
+
+@st.cache_resource
+def _refresh_log() -> dict:
+    return {}              # email -> time of the last refresh; survives page reloads, shared by all sessions
+
+
+if st.button("⟳ Refresh", key="fab_refresh", help="Reload the latest data on your screen only"):
+    _who = st.session_state.get("acc_email") or "anon"
+    _wait = 0
+    if st.session_state.get("acc_role") == "member":
+        _wait = REFRESH_WAIT - (time.time() - _refresh_log().get(_who, 0))
+    if _wait > 0:
+        st.toast(f"Please wait {int(_wait) + 1} more seconds before refreshing again.")
+    else:
+        _refresh_log()[_who] = time.time()
+        st.session_state["refresh_key"] = time.time_ns()
 
 group = st.radio("Trader group", list(GROUPS), horizontal=True)
 st.caption(GROUP_NOTE[group])
@@ -1274,7 +1923,12 @@ else:
     st.success("No extremes or unusually large weekly moves right now.")
 
 # ---- tabs ----
-tab_pos, tab_out, tab_ind, tab_flow = st.tabs(["Positioning", "Market outlook", "Market indicators", "Money flow"])
+_tab_names = ["Positioning", "Market outlook", "Market indicators", "Money flow", "Daily updates"]
+if st.session_state.get("acc_role") == "admin":
+    _tab_names.append("Admin")
+_tabs = st.tabs(_tab_names)
+tab_pos, tab_out, tab_ind, tab_flow, tab_upd = _tabs[:5]
+tab_adm = _tabs[5] if len(_tabs) > 5 else None
 
 with tab_out:
     # ---- market outlook ----
@@ -1345,6 +1999,13 @@ with tab_flow:
             flow_fragment()
         else:
             st.info("Install the price package to see money flow: pip install yfinance, then restart.")
+
+with tab_upd:
+    daily_updates_panel()
+
+if tab_adm is not None:
+    with tab_adm:
+        acc_admin_panel()
 
 with tab_pos:
     # ---- overview table (all sectors) ----

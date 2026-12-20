@@ -1,3 +1,8 @@
 cot_cache/
 __pycache__/
 *.pyc
+.streamlit/secrets.toml
+secrets.toml
+daily_updates.csv
+followers.csv
+update_images/
