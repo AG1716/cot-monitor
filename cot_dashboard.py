@@ -1421,3 +1421,11 @@ with tab_pos:
     st.caption("Data: CFTC Commitments of Traders (disaggregated, futures only); prices: Yahoo Finance, "
                "typically delayed 10-15 min. Reference levels are averages of past prices. "
                "Educational research, not financial advice.")
+
+# ---- disclaimer (shown under every tab) ----
+st.divider()
+st.caption("Educational information only. Nothing here is investment advice, a recommendation, or a signal to buy or sell. "
+           "The positioning data, prices and indicators describe past and current conditions and do not predict future results. "
+           "No result is guaranteed, and trading carries a risk of loss, including more than the money you put in. "
+           "Data: CFTC and other public sources; prices from Yahoo Finance, delayed. Do your own research and speak to a licensed "
+           "adviser before you trade.")
