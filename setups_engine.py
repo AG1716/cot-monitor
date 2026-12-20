@@ -161,6 +161,43 @@ def clean(raw, ticker: str):
     return d
 
 
+# Markets whose Yahoo continuous symbol sometimes returns a single empty bar (Cocoa, Dec 2026). For these the
+# dashboard falls back to the nearest listed contract (for example CCH27.NYB), which has a normal history.
+# root, exchange suffix, delivery month letters
+CONTRACTS = {"CC=F": ("CC", "NYB", "HKNUZ")}
+
+
+def contract_symbols(t: str) -> list:
+    """The next few contract symbols for a market, nearest first. A contract is skipped once its delivery
+    month is more than ten days old, because trading in it has ended or thinned out by then."""
+    spec = CONTRACTS.get(t)
+    if not spec:
+        return []
+    root, ex, months = spec
+    today = dt.date.today()
+    out = []
+    for yr in (today.year, today.year + 1, today.year + 2):
+        for m in months:
+            mi = "FGHJKMNQUVXZ".index(m) + 1
+            if (yr, mi) < (today.year, today.month) or ((yr, mi) == (today.year, today.month) and today.day > 10):
+                continue
+            out.append(f"{root}{m}{str(yr)[2:]}.{ex}")
+    return out[:3]
+
+
+def fallback_history(t: str, min_rows: int = 30):
+    """Daily history of the nearest listed contract, as a table in the same shape as get_prices gives, or None."""
+    for c in contract_symbols(t):
+        try:
+            raw = yf.download([c], period="2y", interval="1d", group_by="ticker", progress=False, auto_adjust=True)
+            d = clean(raw, c)
+            if len(d) >= min_rows:
+                return d
+        except Exception:
+            continue
+    return None
+
+
 def _fetch_one(t: str):
     """One ticker on its own. Used for markets that the batch download dropped (Yahoo sometimes
     returns a batch with a few symbols empty, especially when it is busy)."""
@@ -180,7 +217,8 @@ def _fetch_one(t: str):
             return d
     except Exception:
         pass
-    return None
+    d = fallback_history(t, 220)
+    return d
 
 
 def get_prices(tickers: tuple) -> dict:

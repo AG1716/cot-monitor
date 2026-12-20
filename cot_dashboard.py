@@ -300,6 +300,9 @@ def get_quotes() -> pd.DataFrame:
     for name, t in TICKERS.items():
         try:
             c = raw[t]["Close"].dropna()
+            if len(c) < 2:     # Yahoo sometimes gives one empty bar for a continuous symbol (Cocoa): use the nearest contract
+                fb = eng.fallback_history(t, 2)
+                c = fb["Close"].dropna() if fb is not None else c
             last, prev = float(c.iloc[-1]), float(c.iloc[-2])
             rows.append({"market": name, "price": last, "chg": 100 * (last / prev - 1)})
         except Exception:
@@ -316,6 +319,11 @@ def get_all_history(start: str) -> dict:
         try:
             s = raw[t]["Close"].dropna()
             s.index = pd.DatetimeIndex(s.index).tz_localize(None)
+            if len(s) < 30:      # one-bar result from Yahoo (Cocoa): use the nearest contract's history instead
+                fb = eng.fallback_history(t, 30)
+                if fb is not None:
+                    s = fb["Close"].dropna()
+                    s = s[s.index >= pd.Timestamp(start)]
             out[t] = s
         except Exception:
             continue
