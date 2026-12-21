@@ -1584,6 +1584,45 @@ FAB_CSS = """<style>
 </style>"""
 
 
+def acc_auth_check() -> None:
+    """Shown only when the secret auth_debug = true. Says what is wrong with the sign-in settings, never shows secrets."""
+    with st.expander("Sign-in check (author only; remove auth_debug when done)", expanded=True):
+        rows = []
+        def row(name, ok, note=""):
+            rows.append(("OK  " if ok else "FIX ") + name + (": " + note if note else ""))
+        row("Streamlit version", hasattr(st, "login"), getattr(st, "__version__", "?") + " (needs 1.42 or newer)")
+        try:
+            import authlib
+            row("Authlib installed", True, getattr(authlib, "__version__", ""))
+        except Exception as e:
+            row("Authlib installed", False, "missing - add Authlib to requirements.txt and reboot")
+        try:
+            a = dict(st.secrets.get("auth", {}) or {})
+        except Exception:
+            a = {}
+        row("[auth] section found", bool(a), "" if a else "none of the [auth] lines were read; check the heading is exactly [auth]")
+        for k in ("redirect_uri", "cookie_secret", "client_id", "client_secret", "server_metadata_url"):
+            v = str(a.get(k, "") or "")
+            row("auth." + k, bool(v.strip()) and v == v.strip(),
+                "missing or empty" if not v.strip() else ("has a space before/after it" if v != v.strip() else str(len(v)) + " characters"))
+        ru = str(a.get("redirect_uri", "") or "")
+        row("redirect_uri ends with /oauth2callback and has no extra slash", ru.endswith("/oauth2callback"), ru)
+        row("redirect_uri starts with https://", ru.startswith("https://"))
+        cid = str(a.get("client_id", "") or "")
+        row("client_id ends with .apps.googleusercontent.com", cid.endswith(".apps.googleusercontent.com"))
+        row("cookie_secret is long enough (20+)", len(str(a.get("cookie_secret", "") or "")) >= 20)
+        smu = str(a.get("server_metadata_url", "") or "")
+        row("server_metadata_url is the Google address", smu == "https://accounts.google.com/.well-known/openid-configuration", smu)
+        try:
+            r = requests.get(smu or "https://accounts.google.com/.well-known/openid-configuration", timeout=10)
+            row("server can read Google's sign-in settings", r.status_code == 200, "HTTP " + str(r.status_code))
+        except Exception as e:
+            row("server can read Google's sign-in settings", False, type(e).__name__)
+        row("Google Sheet id present", bool(str(du_secret("updates_sheet_id") or "").strip()))
+        row("gcp_service_account present", bool(du_secret("gcp_service_account")))
+        st.code("\n".join(rows))
+
+
 def access_gate() -> None:
     """Runs first. With require_login on, nothing else is shown until the person has signed in with Google and
     is inside their free trial or has a valid code. Sets st.session_state['acc_role'] to 'admin', 'member', or
@@ -1595,11 +1634,15 @@ def access_gate() -> None:
         st.title("Commodity Positioning Monitor")
         st.error("Sign-in is switched on but not set up yet. The author needs to add the Google sign-in settings "
                  "(see ACCESS_SETUP.md).")
+        if du_flag("auth_debug"):
+            acc_auth_check()
         st.stop()
     if not getattr(st.user, "is_logged_in", False):
         st.title("Commodity Positioning Monitor")
         st.write(f"Sign in with your Google account to start your free {ACC_TRIAL_DAYS}-day trial, or to use your access code.")
         st.button("Sign in with Google", on_click=st.login, type="primary")
+        if du_flag("auth_debug"):
+            acc_auth_check()
         st.caption(DISCLAIMER)
         st.stop()
     email = str(getattr(st.user, "email", "") or "").strip().lower()
