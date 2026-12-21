@@ -1,8 +1,8 @@
-streamlit>=1.42
+streamlit==1.52.1
 yfinance
 pandas
 plotly
 requests
 gspread
 google-auth
-Authlib
+Authlib==1.6.5
