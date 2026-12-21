@@ -1571,6 +1571,24 @@ def acc_admins() -> set:
     return {str(x).strip().lower() for x in items if str(x).strip()}
 
 
+def _asset(name: str):
+    """Path of a picture that sits next to this file, or None if it is not there."""
+    try:
+        base = Path(__file__).resolve().parent
+    except Exception:
+        base = Path(".")
+    for d in (base, Path(".")):
+        if (d / name).exists():
+            return str(d / name)
+    return None
+
+
+def show_logo(width: int = 96) -> None:
+    f = _asset("logo.png")
+    if f:
+        st.image(f, width=width)
+
+
 HIDE_SIDEBAR_CSS = """<style>
 [data-testid="stSidebar"], [data-testid="stSidebarCollapsedControl"], [data-testid="collapsedControl"],
 [data-testid="stSidebarCollapseButton"] {display:none !important;}
@@ -1631,6 +1649,7 @@ def access_gate() -> None:
         st.session_state["acc_role"] = None
         return
     if not hasattr(st, "login") or not du_secret("auth"):
+        show_logo(110)
         st.title("Commodity Positioning Monitor")
         st.error("Sign-in is switched on but not set up yet. The author needs to add the Google sign-in settings "
                  "(see ACCESS_SETUP.md).")
@@ -1638,6 +1657,7 @@ def access_gate() -> None:
             acc_auth_check()
         st.stop()
     if not getattr(st.user, "is_logged_in", False):
+        show_logo(110)
         st.title("Commodity Positioning Monitor")
         st.write(f"Sign in with your Google account to start your free {ACC_TRIAL_DAYS}-day trial, or to use your access code.")
         st.button("Sign in with Google", on_click=st.login, type="primary")
@@ -1648,6 +1668,7 @@ def access_gate() -> None:
     email = str(getattr(st.user, "email", "") or "").strip().lower()
     verified = getattr(st.user, "email_verified", True)
     if not email or verified is False:
+        show_logo(110)
         st.title("Commodity Positioning Monitor")
         st.error("Your Google account has no verified email address, so it cannot be used here.")
         st.button("Sign out", on_click=st.logout)
@@ -1679,6 +1700,7 @@ def access_gate() -> None:
         return
     # locked
     st.session_state["acc_role"] = None
+    show_logo(110)
     st.title("Commodity Positioning Monitor")
     msg = {"trial_ended": "Your free trial has ended.", "sub_ended": "Your subscription has ended.",
            "blocked": "Your access has been turned off."}[state]
@@ -1886,7 +1908,7 @@ def daily_updates_panel() -> None:
 # --------------------------------------------------------------------------
 # Page
 # --------------------------------------------------------------------------
-st.set_page_config(page_title="Commodity Positioning Monitor", page_icon="📊", layout="wide",
+st.set_page_config(page_title="Commodity Positioning Monitor", page_icon=_asset("logo_icon.png") or "📊", layout="wide",
                    initial_sidebar_state="auto")
 st.markdown(CSS, unsafe_allow_html=True)
 st.markdown(TS_CSS, unsafe_allow_html=True)
@@ -1945,7 +1967,9 @@ if failed:
                "history may be shorter than requested.")
 
 latest = max(i["date"] for i in data.values())
-left, right = st.columns([4, 1])
+_lg, left, right = st.columns([1, 5, 2], vertical_alignment="center")
+with _lg:
+    show_logo(88)
 left.title("Commodity Positioning Monitor")
 right.markdown(f'<div class="pill-date">Data as of {latest:%d %b %Y}</div>', unsafe_allow_html=True)
 st.caption("CFTC Commitments of Traders · published twice a week since 16 Dec 2026 (Monday data on "
