@@ -761,12 +761,140 @@ def grid(items: list):
             yield col, it
 
 
+# ---- arrangeable layout for the Market indicators tab -------------------------------------------
+IND_WIDTHS = {"Small (1/3)": 1, "Medium (2/3)": 2, "Large (full row)": 3}
+IND_HEIGHTS = {"Short": 170, "Normal": 230, "Tall": 360}
+
+
+def default_layout() -> list:
+    return [dict(t=i["ticker"], w=1, h="Normal", show=True) for i in ALL_IND]
+
+
+@st.cache_data(ttl=30, show_spinner=False)
+def load_saved_layout():
+    """The layout the author saved (shared by everyone), or None."""
+    try:
+        for r in du_store()[0].rows("settings"):
+            if r["key"] == "ind_layout":
+                return json.loads(r["value"])
+    except Exception:
+        pass
+    return None
+
+
+def save_layout(layout: list) -> None:
+    store = du_store()[0]
+    val = json.dumps(layout)
+    if any(r["key"] == "ind_layout" for r in store.rows("settings")):
+        store.update("settings", "key", "ind_layout", {"value": val})
+    else:
+        store.append("settings", {"key": "ind_layout", "value": val})
+    load_saved_layout.clear()
+
+
+def current_layout() -> list:
+    """The author's unsaved draft if they are arranging, otherwise the saved layout, otherwise the default.
+    Always complete and valid: unknown cards are dropped, new cards are added at the end."""
+    raw = st.session_state.get("ind_layout") or load_saved_layout() or []
+    known = {i["ticker"] for i in ALL_IND}
+    out, seen = [], set()
+    for e in raw:
+        t = e.get("t") if isinstance(e, dict) else None
+        if t in known and t not in seen:
+            seen.add(t)
+            out.append(dict(t=t, w=e.get("w") if e.get("w") in (1, 2, 3) else 1,
+                            h=e.get("h") if e.get("h") in IND_HEIGHTS else "Normal", show=bool(e.get("show", True))))
+    for i in ALL_IND:
+        if i["ticker"] not in seen:
+            out.append(dict(t=i["ticker"], w=1, h="Normal", show=True))
+    return out
+
+
+def arranged(items: list):
+    """Like grid(), but follows the saved layout: order, width (1-3 thirds of a row) and hidden cards.
+    Yields (column, item, layout entry)."""
+    by = {i["ticker"]: i for i in items}
+    seq = [(by[e["t"]], e) for e in current_layout() if e["t"] in by and e["show"]]
+    row, used = [], 0
+    for it, e in seq + [(None, None)]:
+        if it is None or (row and used + e["w"] > 3):
+            weights = [x[1]["w"] for x in row] + ([3 - used] if used < 3 else [])
+            cols = st.columns(weights)
+            for col, (ri, re_) in zip(cols, row):
+                yield col, ri, re_
+            row, used = [], 0
+        if it is not None:
+            row.append((it, e))
+            used += e["w"]
+
+
+def _ind_move(k: int, d: int) -> None:
+    lay = current_layout()
+    if 0 <= k + d < len(lay):
+        lay[k], lay[k + d] = lay[k + d], lay[k]
+    st.session_state["ind_layout"] = lay
+
+
+def _ind_reset() -> None:
+    st.session_state["ind_layout"] = default_layout()
+    for e in default_layout():
+        for pre in ("il_w_", "il_h_", "il_s_"):
+            st.session_state.pop(pre + e["t"], None)
+
+
+def _ind_discard() -> None:
+    st.session_state.pop("ind_layout", None)
+    for i in ALL_IND:
+        for pre in ("il_w_", "il_h_", "il_s_"):
+            st.session_state.pop(pre + i["ticker"], None)
+
+
+def arrange_panel() -> None:
+    """Author only: move cards up/down, choose widths and heights, hide cards, and save for everyone."""
+    role = st.session_state.get("acc_role")
+    if not (role == "admin" or (role is None and du_flag("local_admin"))):
+        return
+    store, _warn = du_store()
+    with st.expander("Arrange cards (author only)"):
+        st.caption("Move cards with the arrows, pick how wide each card is and how tall its chart is, and hide the ones you "
+                   "don't want. You see changes straight away. Followers see the layout you last SAVED.")
+        lay = current_layout()
+        names = {i["ticker"]: i["name"] for i in ALL_IND}
+        w_names = list(IND_WIDTHS)
+        for k, e in enumerate(lay):
+            t = e["t"]
+            c = st.columns([5, 1, 1, 3, 3, 2], vertical_alignment="center")
+            c[0].write(names[t])
+            c[1].button("▲", key=f"il_up_{t}", on_click=_ind_move, args=(k, -1), disabled=(k == 0))
+            c[2].button("▼", key=f"il_dn_{t}", on_click=_ind_move, args=(k, 1), disabled=(k == len(lay) - 1))
+            st.session_state.setdefault(f"il_w_{t}", w_names[e["w"] - 1])
+            st.session_state.setdefault(f"il_h_{t}", e["h"])
+            st.session_state.setdefault(f"il_s_{t}", e["show"])
+            c[3].selectbox("Width", w_names, key=f"il_w_{t}", label_visibility="collapsed")
+            c[4].selectbox("Chart height", list(IND_HEIGHTS), key=f"il_h_{t}", label_visibility="collapsed")
+            c[5].checkbox("Show", key=f"il_s_{t}")
+            e["w"] = IND_WIDTHS[st.session_state[f"il_w_{t}"]]
+            e["h"] = st.session_state[f"il_h_{t}"]
+            e["show"] = bool(st.session_state[f"il_s_{t}"])
+        st.session_state["ind_layout"] = lay
+        b1, b2, b3 = st.columns(3)
+        if b1.button("Save for everyone", type="primary", key="il_save"):
+            try:
+                save_layout(lay)
+                st.success("Saved. Followers will see it within about a minute."
+                           + ("" if store.persistent else " (Saved on this computer only: connect the Google Sheet to keep it online.)"))
+            except Exception as ex:
+                st.error(f"Could not save the layout ({type(ex).__name__}).")
+        b2.button("Undo my changes", on_click=_ind_discard, key="il_undo", help="Go back to the last saved layout")
+        b3.button("Reset to default", on_click=_ind_reset, key="il_reset")
+
+
 def indicator_values(hist: dict) -> None:
     try:
         q = get_indicator_quotes()
     except Exception:
         q = {}
-    for col, i in grid(ALL_IND):
+    for col, i, _e in arranged(ALL_IND):
         with col, st.container(border=True):
             ser = hist.get(i["ticker"])
             pair = q.get(i["ticker"])
@@ -834,7 +962,7 @@ def indicator_values(hist: dict) -> None:
 
 
 def indicator_charts(hist: dict, days: int) -> None:
-    for col, i in grid(ALL_IND):
+    for col, i, e in arranged(ALL_IND):
         with col:
             ser = hist.get(i["ticker"])
             if ser is None or ser.empty:
@@ -852,7 +980,7 @@ def indicator_charts(hist: dict, days: int) -> None:
                     fig.add_trace(go.Scatter(x=[sub.index[0], sub.index[-1]], y=[lvl, lvl], mode="lines",
                                              line=dict(color="rgba(127,127,127,.6)", width=1, dash="dot"),
                                              hoverinfo="skip", showlegend=False))
-            fig.update_layout(height=230, margin=dict(l=8, r=8, t=8, b=8), showlegend=False,
+            fig.update_layout(height=IND_HEIGHTS[e["h"]], margin=dict(l=8, r=8, t=8, b=8), showlegend=False,
                               hovermode="x unified")
             st.plotly_chart(fig, config={"displaylogo": False}, key=f"ind_chart_{i['ticker']}")
 
@@ -1374,8 +1502,8 @@ DU_COLORS = {"Open": "#2e8b57", "Update": "#d98e04", "Closed": "#6b7280", "Note"
 DU_PKT = dt.timezone(dt.timedelta(hours=5))
 DU_POST_COLS = ["id", "created", "market", "status", "title", "note", "image"]
 DU_IMG_COLS = ["ref", "part", "data"]
-DU_TABLES = {"posts": DU_POST_COLS, "users": ACC_USER_COLS, "codes": ACC_CODE_COLS}
-DU_FILES = {"posts": "daily_updates.csv", "users": "users.csv", "codes": "codes.csv"}
+DU_TABLES = {"posts": DU_POST_COLS, "users": ACC_USER_COLS, "codes": ACC_CODE_COLS, "settings": ["key", "value"]}
+DU_FILES = {"posts": "daily_updates.csv", "users": "users.csv", "codes": "codes.csv", "settings": "settings.csv"}
 DU_MAX_IMAGE = 5 * 1024 * 1024
 DU_CHUNK = 45000          # a Google Sheets cell holds at most 50,000 characters
 DISCLAIMER = ("Educational information only. Nothing here is investment advice, a recommendation, or a signal to buy or sell. "
@@ -2126,6 +2254,7 @@ with tab_ind:
     # ---- market indicators ----
     if show_indicators:
         st.subheader("Market indicators")
+        arrange_panel()
         if HAVE_YF:
             ind_hist = {}
             try:
