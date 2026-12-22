@@ -2224,10 +2224,17 @@ for n, i in data.items():
         alerts.append(f"**{n}**: {z.lower()} ({i['rank']:.0f}/100)")
     if abs(i["d_rank"]) >= 12:
         alerts.append(f"**{n}**: rank moved {i['d_rank']:+.1f} pts in a week")
-if alerts:
-    st.warning("**Alerts**\n\n" + "\n".join(f"- {a}" for a in alerts))
+_is_author = st.session_state.get("acc_role") == "admin" or (
+    st.session_state.get("acc_role") is None and du_flag("local_admin"))
+if _is_author:
+    _al_col, _ts_col = st.columns([4, 1])
 else:
-    st.success("No extremes or unusually large weekly moves right now.")
+    _al_col, _ts_col = st.container(), None
+with _al_col:
+    if alerts:
+        st.warning("**Alerts**\n\n" + "\n".join(f"- {a}" for a in alerts))
+    else:
+        st.success("No extremes or unusually large weekly moves right now.")
 
 TRUSTED_SOURCES = [
     ("Bond auction results", [("TreasuryDirect", "https://www.treasurydirect.gov/auctions/announcements-data-results/")]),
@@ -2240,15 +2247,19 @@ TRUSTED_SOURCES = [
 
 
 def trusted_sources() -> None:
-    """Links to the official pages behind the numbers. Links only; nothing is fetched from these sites."""
-    st.markdown("---")
-    st.subheader("Trusted sources")
-    lines = []
-    for topic, links in TRUSTED_SOURCES:
-        a = " &middot; ".join(f'<a href="{u}" target="_blank" rel="noopener noreferrer">{_html.escape(n)}</a>' for n, u in links)
-        lines.append(f"<li><b>{_html.escape(topic)}:</b> {a}</li>")
-    st.markdown("<ul>" + "".join(lines) + "</ul>", unsafe_allow_html=True)
-    st.caption("Links open the official sites in a new tab. These sites are run by other organisations, not by this dashboard.")
+    """Links to the official pages behind the numbers (author only). Links only; nothing is fetched."""
+    with st.popover("Trusted sources", use_container_width=True):
+        lines = []
+        for topic, links in TRUSTED_SOURCES:
+            a = " &middot; ".join(f'<a href="{u}" target="_blank" rel="noopener noreferrer">{_html.escape(n)}</a>' for n, u in links)
+            lines.append(f"<li><b>{_html.escape(topic)}:</b> {a}</li>")
+        st.markdown("<ul>" + "".join(lines) + "</ul>", unsafe_allow_html=True)
+        st.caption("Links open the official sites in a new tab. These sites are run by other organisations, not by this dashboard.")
+
+
+if _ts_col is not None:
+    with _ts_col:
+        trusted_sources()
 
 
 # ---- tabs ----
@@ -2346,9 +2357,6 @@ with tab_ind:
             st.caption(cb_note)
         else:
             st.info("Install the price package to see market indicators: pip install yfinance, then restart.")
-
-with tab_ind:
-    trusted_sources()
 
 with tab_flow:
     # ---- money flow ----
