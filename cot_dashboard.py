@@ -102,8 +102,14 @@ INDICATORS = [  # Yahoo-based, in the order requested (Gold lives in the Metals 
 ]
 # Non-Yahoo indicators, filled from other sources (see get_real_rates / load_cb_net)
 EXTRAS = [
+    dict(name="US 2-Year Treasury Yield", ticker="US2Y", kind="bp", unit="%", color="#e0a030",
+         slow=False, missing="2-year yield could not be loaded from the US Treasury (see the note under the charts)."),
     dict(name="Real interest rate (policy rate minus inflation)", ticker="REAL", kind="bp", unit="%", color="#7b4fa3",
          slow=False, missing="Real-rate data could not be loaded (see the note under the charts)."),
+    dict(name="10-year real yield (10-year yield minus inflation)", ticker="REAL10", kind="bp", unit="%",
+         color="#8e44ad", slow=False, missing="Needs the 10-year yield and the inflation figure (see the note under the charts)."),
+    dict(name="2-year real yield (2-year yield minus inflation)", ticker="REAL2", kind="bp", unit="%",
+         color="#a569bd", slow=False, missing="Needs the 2-year yield and the inflation figure (see the note under the charts)."),
     dict(name="Central banks gold buying (net, per month)", ticker="CBGOLD", kind="t", unit=" t", color="#b8860b",
          slow=True, missing="No central bank file found yet (see the note under the charts)."),
 ]
@@ -572,6 +578,61 @@ def get_real_rates(infl_manual: float = 0.0) -> tuple:
     return real, detail, note, (r_now, i_now, f"{yoy.index[-1]:%b %Y}" if len(yoy) > 1 else "your input")
 
 
+@sess_cache(ttl=3600, show_spinner=False)
+def get_us2y():
+    """US 2-year Treasury yield, daily. Source: US Treasury par yield curve file; FRED (DGS2) as the backup.
+    Returns (series or None, source text)."""
+    _ERRS.clear()
+    frames = []
+    today = dt.date.today()
+    try:
+        for y in (today.year - 2, today.year - 1, today.year):
+            r = _get("https://home.treasury.gov/resource-center/data-chart-center/interest-rates/"
+                     f"daily-treasury-rates.csv/{y}/all?type=daily_treasury_yield_curve"
+                     f"&field_tdr_date_value={y}&page&_format=csv")
+            if r is None:
+                continue
+            df = pd.read_csv(io.StringIO(r.text))
+            col = next((c for c in df.columns if c.strip().lower() in ("2 yr", "2 year")), None)
+            if col is None or "Date" not in df.columns:
+                _ERRS.append("home.treasury.gov: unexpected columns")
+                continue
+            frames.append(pd.DataFrame({"d": pd.to_datetime(df["Date"], errors="coerce"),
+                                        "v": pd.to_numeric(df[col], errors="coerce")}).dropna())
+        if frames:
+            d = pd.concat(frames).drop_duplicates("d", keep="last").sort_values("d")
+            ser = d.set_index("d")["v"]
+            if len(ser) > 30:
+                return ser, "US Treasury daily par yield curve (2-year), end of day"
+    except Exception as e:
+        _ERRS.append(f"home.treasury.gov parse: {type(e).__name__}")
+    try:
+        ser = _fred("DGS2")
+        if ser is not None:
+            return ser, "FRED series DGS2 (2-year Treasury, end of day)"
+    except Exception as e:
+        _ERRS.append(f"fred: {type(e).__name__}")
+    return None, "; ".join(dict.fromkeys(_ERRS)) or "no detail"
+
+
+@sess_cache(ttl=900, show_spinner=False)
+def get_cpi(infl_manual: float = 0.0) -> tuple:
+    """Latest year-over-year inflation series, the same source as the real interest rate card."""
+    _ERRS.clear()
+    yoy, isrc = _cpi_yoy()
+    if yoy is None and infl_manual > 0:
+        yoy, isrc = pd.Series([infl_manual], index=[pd.Timestamp(dt.date.today().replace(day=1))]), \
+            f"the {infl_manual:.1f}% inflation you typed in the sidebar"
+    return yoy, isrc
+
+
+def real_yield(y: pd.Series, yoy: pd.Series) -> pd.Series:
+    """Daily yield minus the most recent inflation figure known for that date (monthly CPI carried forward)."""
+    idx = y.index.union(yoy.index)
+    infl = yoy.reindex(idx).sort_index().ffill().reindex(y.index)
+    return (y - infl).dropna()
+
+
 def load_cb_net(folder: Path = Path(".")) -> tuple:
     """Reads cb_gold_net.csv (date, net_tonnes; positive = net buying) from the dashboard folder.
     Returns (series or None, message)."""
@@ -683,6 +744,23 @@ def indicator_values(hist: dict) -> None:
                 continue
             v, prev = pair
             up = v >= prev
+            pk = hist.get("_P_" + i["ticker"]) if i["ticker"] in ("REAL10", "REAL2") else None
+            if pk:
+                y_now, i_now, cpi_month = pk
+                real_now = y_now - i_now
+                lab = "10-year" if i["ticker"] == "REAL10" else "2-year"
+                cpi_label = "your input" if cpi_month == "your input" else "CPI " + cpi_month
+                verdict, tone, meaning = real_rate_verdict(real_now)
+                st.markdown(
+                    f'<div class="ind-name">{i["name"]}</div>'
+                    f'<div class="ind-sub">real yield = {lab} Treasury yield &minus; inflation</div>'
+                    f'<div class="ind-val" style="font-size:1.05rem">{y_now:.2f}% &minus; {i_now:.1f}% = '
+                    f'<span class="{tone}">{real_now:+.2f}%</span></div>'
+                    f'<div class="ind-sub">{lab} yield &minus; inflation ({cpi_label})</div>'
+                    f'<div class="ind-chg {tone}"><b>{verdict.upper()}</b></div>'
+                    f'<div class="ind-sub">{meaning}<br>{fmt_change("bp", v, prev)} vs previous day</div>',
+                    unsafe_allow_html=True)
+                continue
             parts = hist.get("_REAL_PARTS") if i["ticker"] == "REAL" else None
             if parts:
                 r_now, i_now, cpi_month = parts
@@ -2030,6 +2108,30 @@ with tab_ind:
                 ind_hist["REAL"] = rs
                 ind_hist["_REAL_DETAIL"] = rdetail
                 ind_hist["_REAL_PARTS"] = rparts
+            # 2-year yield and the two "yield minus inflation" cards
+            y2note = ""
+            try:
+                us2y, y2src = get_us2y()
+            except Exception as e:
+                us2y, y2src = None, type(e).__name__
+            if us2y is not None:
+                ind_hist["US2Y"] = us2y
+            else:
+                y2note = f" 2-year yield could not be loaded ({y2src})."
+            try:
+                cpi_yoy, cpi_src = get_cpi(float(infl_manual))
+            except Exception:
+                cpi_yoy, cpi_src = None, ""
+            infl_note = ""
+            if cpi_yoy is not None:
+                cpi_lbl = f"{cpi_yoy.index[-1]:%b %Y}" if len(cpi_yoy) > 1 else "your input"
+                for tk, base in (("REAL10", ind_hist.get("^TNX")), ("REAL2", us2y)):
+                    if base is not None and len(base) > 30:
+                        ind_hist[tk] = real_yield(base, cpi_yoy)
+                        ind_hist["_P_" + tk] = (float(base.iloc[-1]), float(cpi_yoy.iloc[-1]), cpi_lbl)
+                infl_note = f" Inflation: {cpi_src}."
+            else:
+                infl_note = " Inflation data could not be loaded, so the two real yields are unavailable."
             cb, cbmsg = load_cb_net()
             if cb is not None:
                 ind_hist["CBGOLD"] = cb
@@ -2050,6 +2152,9 @@ with tab_ind:
                        "values refresh every 60 s. VIX regimes are common rules of thumb, not official thresholds. "
                        "Gold itself is in the Metals cards below.")
             st.caption(real_note)
+            st.caption("2-year yield: US Treasury daily yield curve (updates once a day after the US close, unlike the "
+                       "10-year above). Real yields = Treasury yield minus the latest year-over-year CPI inflation, "
+                       "so they move with the yield each day and with inflation once a month." + infl_note + y2note)
             st.caption(cb_note)
         else:
             st.info("Install the price package to see market indicators: pip install yfinance, then restart.")
