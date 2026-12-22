@@ -362,19 +362,50 @@ def _fix_yield(ticker: str, s: pd.Series) -> pd.Series:
     return s / 10 if ticker == "^TNX" and len(s) and float(s.median()) > 20 else s
 
 
+@st.cache_resource
+def _hist_fail_log() -> dict:
+    return {}
+
+
 @sess_cache(ttl=3600, show_spinner=False)
-def get_indicator_history() -> dict:
+def _ticker_history(ticker: str) -> pd.Series:
+    """Two years of daily closes for one ticker. Tries a normal download, then Ticker.history, with a
+    pause between tries (Yahoo throttles shared servers). Raises when nothing comes back, so a failure
+    is not remembered for an hour."""
+    import time as _t
+    fails = _hist_fail_log()
+    if _t.time() - fails.get(ticker, 0) < 120:
+        raise RuntimeError("recent failure, waiting before trying again")
     start = (dt.date.today() - dt.timedelta(days=760)).isoformat()
-    raw = yf.download([i["ticker"] for i in INDICATORS], start=start, interval="1d",
-                      group_by="ticker", progress=False, auto_adjust=True)
-    out = {}
+    last = None
+    for attempt in range(2):
+        for how in ("download", "history"):
+            try:
+                if how == "download":
+                    raw = yf.download(ticker, start=start, interval="1d", progress=False, auto_adjust=True)
+                    c = raw["Close"]
+                    ser = (c.iloc[:, 0] if hasattr(c, "columns") else c).dropna()
+                else:
+                    ser = yf.Ticker(ticker).history(start=start, interval="1d", auto_adjust=True)["Close"].dropna()
+                if len(ser) > 30:
+                    ser.index = pd.DatetimeIndex(ser.index).tz_localize(None)
+                    return _fix_yield(ticker, ser)
+            except Exception as e:
+                last = e
+        _t.sleep(1.0)
+    fails[ticker] = _t.time()
+    raise RuntimeError(f"no history for {ticker}" + (f" ({type(last).__name__})" if last else ""))
+
+
+def get_indicator_history() -> dict:
+    out, bad = {}, 0
     for i in INDICATORS:
+        if bad >= 2:      # Yahoo is refusing us: stop here instead of making the page wait for every ticker
+            break
         try:
-            ser = raw[i["ticker"]]["Close"].dropna()
-            ser.index = pd.DatetimeIndex(ser.index).tz_localize(None)
-            out[i["ticker"]] = _fix_yield(i["ticker"], ser)
+            out[i["ticker"]] = _ticker_history(i["ticker"])
         except Exception:
-            continue
+            bad += 1
     return out
 
 
@@ -597,22 +628,25 @@ def get_us2y():
             if col is None or "Date" not in df.columns:
                 _ERRS.append("home.treasury.gov: unexpected columns")
                 continue
+            c10 = next((c for c in df.columns if c.strip().lower() in ("10 yr", "10 year")), None)
             frames.append(pd.DataFrame({"d": pd.to_datetime(df["Date"], errors="coerce"),
-                                        "v": pd.to_numeric(df[col], errors="coerce")}).dropna())
+                                        "v": pd.to_numeric(df[col], errors="coerce"),
+                                        "v10": pd.to_numeric(df[c10], errors="coerce") if c10 else float("nan")}))
         if frames:
-            d = pd.concat(frames).drop_duplicates("d", keep="last").sort_values("d")
-            ser = d.set_index("d")["v"]
+            d = pd.concat(frames).dropna(subset=["d"]).drop_duplicates("d", keep="last").sort_values("d")
+            ser = d.dropna(subset=["v"]).set_index("d")["v"]
+            ten = d.dropna(subset=["v10"]).set_index("d")["v10"]
             if len(ser) > 30:
-                return ser, "US Treasury daily par yield curve (2-year), end of day"
+                return ser, "US Treasury daily par yield curve (2-year), end of day", ten
     except Exception as e:
         _ERRS.append(f"home.treasury.gov parse: {type(e).__name__}")
     try:
         ser = _fred("DGS2")
         if ser is not None:
-            return ser, "FRED series DGS2 (2-year Treasury, end of day)"
+            return ser, "FRED series DGS2 (2-year Treasury, end of day)", None
     except Exception as e:
         _ERRS.append(f"fred: {type(e).__name__}")
-    return None, "; ".join(dict.fromkeys(_ERRS)) or "no detail"
+    return None, "; ".join(dict.fromkeys(_ERRS)) or "no detail", None
 
 
 @sess_cache(ttl=900, show_spinner=False)
@@ -2111,11 +2145,14 @@ with tab_ind:
             # 2-year yield and the two "yield minus inflation" cards
             y2note = ""
             try:
-                us2y, y2src = get_us2y()
+                us2y, y2src, ten = get_us2y()
             except Exception as e:
-                us2y, y2src = None, type(e).__name__
+                us2y, y2src, ten = None, type(e).__name__, None
             if us2y is not None:
                 ind_hist["US2Y"] = us2y
+                if "^TNX" not in ind_hist and ten is not None and len(ten) > 30:
+                    ind_hist["^TNX"] = ten      # Yahoo history unavailable: use the Treasury's own 10-year
+                    y2note += " The 10-year history comes from the US Treasury because Yahoo did not return it."
             else:
                 y2note = f" 2-year yield could not be loaded ({y2src})."
             try:
