@@ -2229,6 +2229,28 @@ if alerts:
 else:
     st.success("No extremes or unusually large weekly moves right now.")
 
+TRUSTED_SOURCES = [
+    ("Bond auction results", [("TreasuryDirect", "https://www.treasurydirect.gov/auctions/announcements-data-results/")]),
+    ("PCE inflation", [("US Bureau of Economic Analysis", "https://www.bea.gov/data/personal-consumption-expenditures-price-index")]),
+    ("Fed rate odds", [("CME FedWatch", "https://www.cmegroup.com/markets/interest-rates/cme-fedwatch-tool.html")]),
+    ("Futures positioning", [("CFTC Commitments of Traders", "https://www.cftc.gov/MarketReports/CommitmentsofTraders/index.htm")]),
+    ("Gold news", [("Kitco", "https://www.kitco.com/news/category/commodities/gold"),
+                   ("Reuters", "https://www.reuters.com/markets/commodities/")]),
+]
+
+
+def trusted_sources() -> None:
+    """Links to the official pages behind the numbers. Links only; nothing is fetched from these sites."""
+    st.markdown("---")
+    st.subheader("Trusted sources")
+    lines = []
+    for topic, links in TRUSTED_SOURCES:
+        a = " &middot; ".join(f'<a href="{u}" target="_blank" rel="noopener noreferrer">{_html.escape(n)}</a>' for n, u in links)
+        lines.append(f"<li><b>{_html.escape(topic)}:</b> {a}</li>")
+    st.markdown("<ul>" + "".join(lines) + "</ul>", unsafe_allow_html=True)
+    st.caption("Links open the official sites in a new tab. These sites are run by other organisations, not by this dashboard.")
+
+
 # ---- tabs ----
 _tab_names = ["Positioning", "Market outlook", "Market indicators", "Money flow", "Daily updates"]
 if st.session_state.get("acc_role") == "admin":
@@ -2324,6 +2346,9 @@ with tab_ind:
             st.caption(cb_note)
         else:
             st.info("Install the price package to see market indicators: pip install yfinance, then restart.")
+
+with tab_ind:
+    trusted_sources()
 
 with tab_flow:
     # ---- money flow ----
