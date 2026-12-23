@@ -1,0 +1,10 @@
+{
+ "Gold": {
+  "20": "Balanced",
+  "5": "Inflow"
+ },
+ "Silver": {
+  "20": "Inflow",
+  "5": "Inflow"
+ }
+}
