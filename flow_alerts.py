@@ -25,7 +25,12 @@ STATE_FILE = Path(__file__).with_name("flow_state.json")
 
 
 def chaikin_money_flow(df: pd.DataFrame, n: int):
-    d = df.tail(n)
+    d = df.tail(n).copy()
+    # One abnormal volume day (a contract rollover or data glitch) must not dominate the reading, so each
+    # day's volume is capped at 3x the market's typical (median) daily volume of the last 60 days.
+    typical = float(df["Volume"].tail(60).median())
+    if typical > 0:
+        d["Volume"] = d["Volume"].clip(upper=3.0 * typical)
     rng = (d["High"] - d["Low"]).where(d["High"] != d["Low"])
     mfv = (((d["Close"] - d["Low"]) - (d["High"] - d["Close"])) / rng).fillna(0) * d["Volume"]
     vol = float(d["Volume"].sum())

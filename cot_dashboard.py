@@ -1056,7 +1056,12 @@ def currency_strength(changes: dict) -> pd.Series:
 def chaikin_money_flow(df: pd.DataFrame, n: int):
     """Chaikin Money Flow: volume-weighted position of each close within its day's range,
     from -1 (closing near lows on volume) to +1 (closing near highs on volume)."""
-    d = df.tail(n)
+    d = df.tail(n).copy()
+    # One abnormal volume day (a contract rollover or data glitch) must not dominate the reading, so each
+    # day's volume is capped at 3x the market's typical (median) daily volume of the last 60 days.
+    typical = float(df["Volume"].tail(60).median())
+    if typical > 0:
+        d["Volume"] = d["Volume"].clip(upper=3.0 * typical)
     rng = (d["High"] - d["Low"]).where(d["High"] != d["Low"])
     mfv = (((d["Close"] - d["Low"]) - (d["High"] - d["Close"])) / rng).fillna(0) * d["Volume"]
     vol = float(d["Volume"].sum())
@@ -1153,7 +1158,7 @@ def flow_panel() -> None:
         for r in df.sort_values("cmf20", ascending=False).itertuples():
             label, color = flow_label(r.cmf20)
             lab5, col5 = flow_label(r.cmf5)
-            rv = f"{r.relvol:.1f}x" if r.relvol is not None else "n/a"
+            rv = (f"{r.relvol:.1f}x" + (" &#9888;" if r.relvol > 5 else "")) if r.relvol is not None else "n/a"
             rows += (f'<tr tabindex="0"><td><b>{r.name}</b></td><td>{r.group}</td>'
                      f'<td class="{"up" if r.chg >= 0 else "down"}">{r.chg:+.2f}%</td>'
                      f'<td>{rv}</td>'
@@ -1166,7 +1171,9 @@ def flow_panel() -> None:
         st.caption("Money flow = Chaikin Money Flow from daily bars (-1 to +1): positive means closes have been "
                    "near the day's highs on volume (buying pressure), negative the opposite. Inflow/Outflow "
                    "labels use +/-0.10, a common rule of thumb. Futures use front-month volume, which drops "
-                   "around contract rollovers and can distort the volume columns.")
+                   "around contract rollovers and can distort the volume columns. A warning sign next to a volume "
+                   "figure means more than 5x the average, which is usually a rollover or data glitch; the flow "
+                   "numbers cap each day's volume at 3x the typical level so one such day cannot dominate.")
 
 
 flow_fragment = st.fragment(run_every=60)(flow_panel) if hasattr(st, "fragment") else flow_panel
