@@ -24,6 +24,7 @@ import datetime as dt
 import time
 import io
 import json
+import math
 import os
 import re
 import zipfile
@@ -792,6 +793,27 @@ def save_layout(layout: list) -> None:
     else:
         store.append("settings", {"key": "ind_layout", "value": val})
     load_saved_layout.clear()
+
+
+@st.cache_data(ttl=30, show_spinner=False)
+def _all_settings() -> dict:
+    try:
+        return {r["key"]: r["value"] for r in du_store()[0].rows("settings")}
+    except Exception:
+        return {}
+
+
+def get_setting(key: str, default: str = "") -> str:
+    return _all_settings().get(key, default)
+
+
+def set_setting(key: str, val: str) -> None:
+    store = du_store()[0]
+    if any(r["key"] == key for r in store.rows("settings")):
+        store.update("settings", "key", key, {"value": val})
+    else:
+        store.append("settings", {"key": key, "value": val})
+    _all_settings.clear()
 
 
 def current_layout() -> list:
@@ -2264,13 +2286,225 @@ if _ts_col is not None:
         trusted_sources()
 
 
+# ---- options key levels (estimated from Yahoo Finance option chains) ----
+OPT_MARKETS = {"Gold": ("GLD", "GC=F", "gold futures"),
+               "S&P 500": ("SPY", "ES=F", "S&P 500 futures"),
+               "Nasdaq 100": ("QQQ", "NQ=F", "Nasdaq 100 futures")}
+OPT_DAYS_AHEAD = 35      # expiries used: today up to this many days ahead
+OPT_MAX_EXPIRIES = 4     # keeps the number of Yahoo requests small
+
+
+def _opt_mid(row) -> float:
+    b, a, l = row.get("bid"), row.get("ask"), row.get("lastPrice")
+    try:
+        if b is not None and a is not None and b > 0 and a > 0 and a >= b:
+            return (float(b) + float(a)) / 2
+        if l is not None and float(l) > 0:
+            return float(l)
+    except (TypeError, ValueError):
+        pass
+    return float("nan")
+
+
+def opt_levels(S: float, chains: list, today: dt.date) -> dict:
+    """Pure maths, no network. S = ETF price. chains = [(expiry date, calls df, puts df)].
+    Returns the typical 1-day move, the strikes with most open calls and puts, and the estimated
+    volatility switch (where dealers' net option gamma changes sign), all in ETF price terms."""
+    import numpy as np
+    out = {"move": None, "move_pct": None, "max_call": None, "max_put": None, "switch": None,
+           "net_at_spot": None, "expiries": [], "move_expiry": None}
+    chains = [c for c in chains if c[0] >= today][:OPT_MAX_EXPIRIES]
+    out["expiries"] = [c[0] for c in chains]
+    if not chains:
+        return out
+    # 1) typical move: from the at-the-money straddle of the first expiry at least 3 days away
+    ordered = sorted(chains, key=lambda c: c[0])
+    cand = [c for c in ordered if (c[0] - today).days >= 3] or ordered[-1:]
+    for exp, calls, puts in cand + [c for c in ordered if all(c[0] != x[0] for x in cand)]:
+        try:
+            k = float(calls.iloc[(calls["strike"] - S).abs().argsort().iloc[0]]["strike"])
+            cm = _opt_mid(calls[calls["strike"] == k].iloc[0])
+            pm = _opt_mid(puts[puts["strike"] == k].iloc[0])
+        except Exception:
+            continue
+        if not (cm == cm and pm == pm) or cm + pm <= 0:
+            continue
+        cal_days = max((exp - today).days, 1)
+        # an at-the-money straddle costs about 0.8 x price x volatility x sqrt(time in years). Solve for the
+        # annual volatility, then take one trading day of it (1/sqrt(252)).
+        vol = (cm + pm) / (0.8 * S * math.sqrt(cal_days / 365.0))
+        mv = S * vol / math.sqrt(252.0)
+        out["move"], out["move_pct"], out["move_expiry"] = mv, mv / S * 100, exp
+        break
+    # 2) strikes with the most open calls and puts across the expiries used
+    co, po = {}, {}
+    for _, calls, puts in chains:
+        for k, o in zip(calls["strike"], calls["openInterest"]):
+            if o == o and o > 0:
+                co[float(k)] = co.get(float(k), 0) + float(o)
+        for k, o in zip(puts["strike"], puts["openInterest"]):
+            if o == o and o > 0:
+                po[float(k)] = po.get(float(k), 0) + float(o)
+    if co:
+        out["max_call"] = max(co, key=co.get)
+    if po:
+        out["max_put"] = max(po, key=po.get)
+    # 3) volatility switch: net gamma of all open options at a grid of prices, assuming dealers are long calls
+    #    and short puts (the usual simplification). Where the total crosses zero nearest to price = the switch.
+    K, IV, T, OI, SG = [], [], [], [], []
+    for exp, calls, puts in chains:
+        t_years = max((exp - today).days, 0.5) / 365.0
+        for df, sg in ((calls, 1.0), (puts, -1.0)):
+            for k, iv, oi in zip(df["strike"], df["impliedVolatility"], df["openInterest"]):
+                if k == k and iv == iv and oi == oi and oi > 0 and 0.03 < iv < 3.0:
+                    K.append(float(k)); IV.append(float(iv)); T.append(t_years); OI.append(float(oi)); SG.append(sg)
+    if len(K) >= 10:
+        K, IV, T, OI, SG = (np.array(x) for x in (K, IV, T, OI, SG))
+        grid = np.linspace(S * 0.85, S * 1.15, 241)
+
+        def net(sp):
+            d1 = (np.log(sp / K) + 0.5 * IV * IV * T) / (IV * np.sqrt(T))
+            gamma = np.exp(-0.5 * d1 * d1) / math.sqrt(2 * math.pi) / (sp * IV * np.sqrt(T))
+            return float(np.sum(SG * OI * gamma) * sp * sp)
+
+        vals = np.array([net(g) for g in grid])
+        out["net_at_spot"] = net(S)
+        idx = np.where(np.sign(vals[:-1]) * np.sign(vals[1:]) < 0)[0]
+        if len(idx):
+            xs = []
+            for i in idx:
+                x0, x1, y0, y1 = grid[i], grid[i + 1], vals[i], vals[i + 1]
+                xs.append(x0 - y0 * (x1 - x0) / (y1 - y0))
+            out["switch"] = float(min(xs, key=lambda x: abs(x - S)))
+    return out
+
+
+@sess_cache(ttl=900, show_spinner="Loading option chains from Yahoo Finance...")
+def get_opt_data(etf: str, fut: str) -> dict:
+    """Option chains for the ETF plus the ETF and futures prices. Raises on failure so a failure is never cached."""
+    last_err = None
+    for attempt in range(2):
+        try:
+            t = yf.Ticker(etf)
+            s_etf = float(t.history(period="5d")["Close"].dropna().iloc[-1])
+            s_fut = float(yf.Ticker(fut).history(period="5d")["Close"].dropna().iloc[-1])
+            today = dt.date.today()
+            exps = [e for e in t.options
+                    if 0 <= (dt.date.fromisoformat(e) - today).days <= OPT_DAYS_AHEAD][:OPT_MAX_EXPIRIES]
+            if not exps:
+                raise RuntimeError("no option expiries returned")
+            cols = ["strike", "bid", "ask", "lastPrice", "openInterest", "impliedVolatility"]
+            chains = []
+            for e in exps:
+                ch = t.option_chain(e)
+                chains.append((dt.date.fromisoformat(e), ch.calls[cols].copy(), ch.puts[cols].copy()))
+            return {"s_etf": s_etf, "s_fut": s_fut, "chains": chains, "fetched": pd.Timestamp.now()}
+        except Exception as e:
+            last_err = e
+            time.sleep(1)
+    raise RuntimeError(f"{type(last_err).__name__}")
+
+
+def opt_visible() -> bool:
+    return str(get_setting("opt_tab_visible", "0")) == "1"
+
+
+def options_tab() -> None:
+    st.subheader("Options key levels")
+    if _is_author:
+        v = st.checkbox("Show this tab to followers", value=opt_visible(), key="opt_vis_cb")
+        if v != opt_visible():
+            set_setting("opt_tab_visible", "1" if v else "0")
+            st.toast("Followers can now see this tab." if v else "This tab is now hidden from followers.")
+    st.caption("Estimated from free Yahoo Finance option chains on an ETF that tracks each market, scaled to the "
+               "futures price. Delayed data. These are close estimates, not CME's official numbers, and the "
+               "volatility switch is a model estimate. Educational information, not advice.")
+    if not HAVE_YF:
+        st.info("Install the price package to use this tab: pip install yfinance, then restart.")
+        return
+    mkt = st.radio("Market", list(OPT_MARKETS), horizontal=True, key="opt_mkt")
+    etf, fut, fut_name = OPT_MARKETS[mkt]
+    if not st.session_state.get("opt_loaded"):
+        if st.button("Load option levels"):
+            st.session_state["opt_loaded"] = True
+            st.rerun()
+        else:
+            st.caption("Press the button to download the option chains (a few seconds).")
+            return
+    try:
+        d = get_opt_data(etf, fut)
+    except Exception as e:
+        st.warning(f"Could not load option data from Yahoo Finance right now ({e}). Try the Refresh button in a minute.")
+        return
+    S, F = d["s_etf"], d["s_fut"]
+    ratio = F / S
+    r = opt_levels(S, d["chains"], dt.date.today())
+    sc = lambda x: None if x is None else x * ratio
+    if r["move"] is None:
+        st.warning("Not enough option prices came back to estimate the typical move.")
+        return
+    mv, sw = r["move"] * ratio, sc(r["switch"])
+    if r["net_at_spot"] is None:
+        st.info("**Volatility: unknown.** Not enough open-interest data to estimate the volatility switch.")
+    elif r["net_at_spot"] < 0:
+        st.warning("**Volatile day.** Options dealers look positioned so that moves tend to be amplified. Expect "
+                   "bigger swings than usual, in both directions. This is not a sell signal.")
+    else:
+        st.success("**Calmer day.** Options dealers look positioned so that moves tend to be dampened. This is "
+                   "not a buy signal.")
+    left, right = st.columns([3, 2])
+    with left:
+        st.markdown(f"**Typical move today: ±{mv:,.1f}** ({r['move_pct']:.2f}%) from the last price {F:,.1f}. "
+                    "Price usually stays inside this range, but intraday spikes past it are common.")
+        levels = [("Top of typical range", F + mv, "up"), ("Last price (" + fut_name + ", delayed)", F, "ref"),
+                  ("Bottom of typical range", F - mv, "down")]
+        if sw is not None:
+            levels.append(("Volatility switch", sw, "sw"))
+        rows = ""
+        for name, val, kind in sorted(levels, key=lambda x: -x[1]):
+            diff = val - F
+            extra = "" if kind == "ref" else f"{diff:+,.1f} ({diff / F * 100:+.2f}%)"
+            hl = ' style="background:rgba(230,160,30,.15)"' if kind == "sw" else ""
+            rows += (f'<tr tabindex="0"{hl}><td><b>{_html.escape(name)}</b></td>'
+                     f'<td><b>{val:,.1f}</b></td><td>{extra}</td></tr>')
+        st.markdown('<table class="cot-table flow-sel"><tr><th>Level</th><th>Price</th><th>vs last price</th></tr>'
+                    f'{rows}</table>', unsafe_allow_html=True)
+        st.caption(f"These are {fut_name} prices. A CFD can differ by a few points, so use the distance from price, "
+                   "not the exact number.")
+    with right:
+        with st.container(border=True):
+            st.markdown("**How to use it**")
+            st.markdown("- **Inside the typical range:** trade your own setup as normal.\n"
+                        "- **Near an edge:** a sensible place to take profit, a poor place to open a new trade in the "
+                        "same direction.\n"
+                        "- **Beyond an edge:** the day has already moved more than usual. Don't chase it late.\n"
+                        "- **Volatility switch:** if price is below it, expect faster moves. If it climbs back above, "
+                        "moves should calm down.")
+            st.caption("Nothing here predicts direction. It shows how much the market is likely to move.")
+        with st.container(border=True):
+            st.markdown("**For information only**")
+            mc, mp = sc(r["max_call"]), sc(r["max_put"])
+            st.markdown(f"Strike with the most open calls: **{mc:,.0f}**" if mc else "Most open calls: n/a")
+            st.markdown(f"Strike with the most open puts: **{mp:,.0f}**" if mp else "Most open puts: n/a")
+            st.caption("Expiries used: " + ", ".join(f"{e:%d %b}" for e in r["expiries"]) +
+                       f". Source: {etf} options on Yahoo Finance, fetched {d['fetched']:%H:%M}. Big positions "
+                       "sit at these strikes, so traders watch them, but they are not levels where price must turn.")
+
+
 # ---- tabs ----
 _tab_names = ["Positioning", "Market outlook", "Market indicators", "Money flow", "Daily updates"]
+_show_opt = _is_author or opt_visible()
+if _show_opt:
+    _tab_names.append("Options key levels")
 if st.session_state.get("acc_role") == "admin":
     _tab_names.append("Admin")
 _tabs = st.tabs(_tab_names)
 tab_pos, tab_out, tab_ind, tab_flow, tab_upd = _tabs[:5]
-tab_adm = _tabs[5] if len(_tabs) > 5 else None
+_ti = 5
+tab_opt = None
+if _show_opt:
+    tab_opt, _ti = _tabs[_ti], _ti + 1
+tab_adm = _tabs[_ti] if st.session_state.get("acc_role") == "admin" else None
 
 with tab_out:
     # ---- market outlook ----
@@ -2372,6 +2606,10 @@ with tab_flow:
             flow_fragment()
         else:
             st.info("Install the price package to see money flow: pip install yfinance, then restart.")
+
+if tab_opt is not None:
+    with tab_opt:
+        options_tab()
 
 with tab_upd:
     daily_updates_panel()
