@@ -2388,12 +2388,12 @@ with tab_pos:
         z = zone_of(i["rank"], cap_t, crowd_t)
         c = ZONE_COLORS[z]
         d = i["d_rank"]
-        rows += (f'<tr><td><b>{n}</b></td><td>{i["sector"]}</td>'
+        rows += (f'<tr tabindex="0"><td><b>{n}</b></td><td>{i["sector"]}</td>'
                  f'<td><span class="mini"><div style="width:{i["rank"]:.0f}%;background:{c}"></div></span>{i["rank"]:.0f}</td>'
                  f'<td><span class="pill" style="background:{c}">{z}</span></td>'
                  f'<td class="{"up" if d >= 0 else "down"}">{d:+.1f}</td>'
                  f'<td>{i["crowd"]:+.1f}%</td><td>{i["net"]:,}</td></tr>')
-    st.markdown('<table class="cot-table"><tr><th>Market</th><th>Sector</th><th>Rank</th><th>Zone</th>'
+    st.markdown('<table class="cot-table flow-sel"><tr><th>Market</th><th>Sector</th><th>Rank</th><th>Zone</th>'
                 f'<th>Wk change (pts)</th><th>Net % OI</th><th>Net contracts</th></tr>{rows}</table>',
                 unsafe_allow_html=True)
     summary = pd.DataFrame([{"market": n, "sector": i["sector"], "as_of": i["date"].date(),
