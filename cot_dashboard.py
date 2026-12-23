@@ -172,6 +172,8 @@ CSS = """
 .cot-table{width:100%;border-collapse:collapse;font-size:.85rem}
 .cot-table th{text-align:left;font-size:.68rem;letter-spacing:.1em;text-transform:uppercase;opacity:.6;padding:.4rem .5rem;border-bottom:1px solid rgba(127,127,127,.3)}
 .cot-table td{padding:.45rem .5rem;border-bottom:1px solid rgba(127,127,127,.15)}
+.flow-sel tr[tabindex]{cursor:pointer;outline:none}
+.flow-sel tr[tabindex]:focus,.flow-sel tr[tabindex]:focus-within{background:rgba(30,120,255,.16);box-shadow:inset 3px 0 0 #1e78ff}
 .pill{display:inline-block;color:#fff;font-size:.7rem;font-weight:600;border-radius:5px;padding:1px 8px}
 .mini{width:90px;height:6px;background:rgba(127,127,127,.2);border-radius:3px;display:inline-block;vertical-align:middle;margin-right:6px}
 .mini div{height:100%;border-radius:3px}
@@ -1102,9 +1104,9 @@ def flow_panel() -> None:
             rows = ""
             for (b, q), r in sorted(changes.items(), key=lambda kv: -abs(kv[1]))[:10]:
                 into, out = (b, q) if r > 0 else (q, b)
-                rows += (f'<tr><td><b>{b}/{q}</b></td><td class="{"up" if r >= 0 else "down"}">{r:+.2f}%</td>'
+                rows += (f'<tr tabindex="0"><td><b>{b}/{q}</b></td><td class="{"up" if r >= 0 else "down"}">{r:+.2f}%</td>'
                          f'<td>into {into} · out of {out}</td></tr>')
-            st.markdown('<table class="cot-table"><tr><th>Pair</th><th>Change</th><th>Flow signal</th></tr>'
+            st.markdown('<table class="cot-table flow-sel"><tr><th>Pair</th><th>Change</th><th>Flow signal</th></tr>'
                         f'{rows}</table>', unsafe_allow_html=True)
         strong, weak = strength.index[-1], strength.index[0]
         gap = f"Strongest: **{strong}** ({strength.iloc[-1]:+.2f}%) · Weakest: **{weak}** ({strength.iloc[0]:+.2f}%)."
@@ -1130,13 +1132,13 @@ def flow_panel() -> None:
             label, color = flow_label(r.cmf20)
             lab5, col5 = flow_label(r.cmf5)
             rv = f"{r.relvol:.1f}x" if r.relvol is not None else "n/a"
-            rows += (f'<tr><td><b>{r.name}</b></td><td>{r.group}</td>'
+            rows += (f'<tr tabindex="0"><td><b>{r.name}</b></td><td>{r.group}</td>'
                      f'<td class="{"up" if r.chg >= 0 else "down"}">{r.chg:+.2f}%</td>'
                      f'<td>{rv}</td>'
                      f'<td><span class="mini"><div style="width:{(r.cmf20 + 1) * 50:.0f}%;background:{color}"></div></span>'
                      f'{r.cmf20:+.2f} <span class="pill" style="background:{color}">{label}</span></td>'
                      f'<td>{r.cmf5:+.2f} <span class="pill" style="background:{col5}">{lab5}</span></td></tr>')
-        st.markdown('<table class="cot-table"><tr><th>Market</th><th>Group</th><th>1-day change</th>'
+        st.markdown('<table class="cot-table flow-sel"><tr><th>Market</th><th>Group</th><th>1-day change</th>'
                     '<th>Volume vs 20-day avg</th><th>Money flow, 20 days</th><th>Money flow, 5 days</th></tr>'
                     f'{rows}</table>', unsafe_allow_html=True)
         st.caption("Money flow = Chaikin Money Flow from daily bars (-1 to +1): positive means closes have been "
