@@ -1077,6 +1077,18 @@ def flow_label(cmf: float):
     return "Balanced", "#7a7a7a"
 
 
+def bar_is_complete(ts, now=None) -> bool:
+    """True if the daily bar dated `ts` has finished trading. A bar dated today in New York time is still in
+    progress until 17:00 there (after the CME futures close); older bars are complete."""
+    try:
+        from zoneinfo import ZoneInfo
+        now = now or dt.datetime.now(ZoneInfo("America/New_York"))
+        day = pd.Timestamp(ts).date()
+        return day < now.date() or now.hour >= 17
+    except Exception:
+        return True
+
+
 @sess_cache(ttl=300, show_spinner=False)
 def get_flow_table() -> pd.DataFrame:
     assets = [(m[0], m[3], "Commodities") for m in MARKETS] + FLOW_EXTRA
@@ -1092,9 +1104,12 @@ def get_flow_table() -> pd.DataFrame:
             cmf20, cmf5 = chaikin_money_flow(d, 20), chaikin_money_flow(d, 5)
             if cmf20 is None or cmf5 is None:
                 continue
-            avg_vol = float(v.iloc[-21:-1].mean())
+            # volume ratio uses the last COMPLETED day, so a day still in progress (low volume so far) is not
+            # compared with full-day averages
+            k = -1 if bar_is_complete(d.index[-1]) else -2
+            avg_vol = float(v.iloc[k - 20:k].mean())
             rows.append(dict(name=name, group=grp, chg=100 * (float(c.iloc[-1]) / float(c.iloc[-2]) - 1),
-                             relvol=float(v.iloc[-1]) / avg_vol if avg_vol > 0 else None,
+                             relvol=float(v.iloc[k]) / avg_vol if avg_vol > 0 else None,
                              cmf20=cmf20, cmf5=cmf5))
         except Exception:
             continue
@@ -1166,14 +1181,15 @@ def flow_panel() -> None:
                      f'{r.cmf20:+.2f} <span class="pill" style="background:{color}">{label}</span></td>'
                      f'<td>{r.cmf5:+.2f} <span class="pill" style="background:{col5}">{lab5}</span></td></tr>')
         st.markdown('<table class="cot-table flow-sel"><tr><th>Market</th><th>Group</th><th>1-day change</th>'
-                    '<th>Volume vs 20-day avg</th><th>Money flow, 20 days</th><th>Money flow, 5 days</th></tr>'
+                    '<th>Volume vs 20-day avg (last full day)</th><th>Money flow, 20 days</th><th>Money flow, 5 days</th></tr>'
                     f'{rows}</table>', unsafe_allow_html=True)
         st.caption("Money flow = Chaikin Money Flow from daily bars (-1 to +1): positive means closes have been "
                    "near the day's highs on volume (buying pressure), negative the opposite. Inflow/Outflow "
                    "labels use +/-0.10, a common rule of thumb. Futures use front-month volume, which drops "
                    "around contract rollovers and can distort the volume columns. A warning sign next to a volume "
                    "figure means more than 5x the average, which is usually a rollover or data glitch; the flow "
-                   "numbers cap each day's volume at 3x the typical level so one such day cannot dominate.")
+                   "numbers cap each day's volume at 3x the typical level so one such day cannot dominate. The volume "
+                   "ratio uses the last completed trading day, not the day still in progress.")
 
 
 flow_fragment = st.fragment(run_every=60)(flow_panel) if hasattr(st, "fragment") else flow_panel
