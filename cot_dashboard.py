@@ -114,7 +114,11 @@ EXTRAS = [
     dict(name="Central banks gold buying (net, per month)", ticker="CBGOLD", kind="t", unit=" t", color="#b8860b",
          slow=True, missing="No central bank file found yet (see the note under the charts)."),
 ]
-ALL_IND = INDICATORS + EXTRAS
+# US 10-year real yield from TIPS (FRED series DFII10), a market-based measure, unlike the CPI-based cards above
+TIPS_CARD = dict(name="US 10-year real yield (TIPS, from FRED)", ticker="DFII10", kind="bp", unit="%",
+                 color="#6c5ce7", slow=False, missing="The 10-year real yield could not be loaded from FRED yet.")
+# default position: right after the 10-year Treasury yield, next to the US Dollar Index
+ALL_IND = INDICATORS[:4] + [TIPS_CARD] + INDICATORS[4:] + EXTRAS
 # Money flow: the 8 major currencies and every pair between them (28 pairs)
 FX_CCY = ["USD", "EUR", "GBP", "JPY", "CHF", "AUD", "CAD", "NZD"]
 FX_PAIRS = [("EUR", "USD"), ("GBP", "USD"), ("AUD", "USD"), ("NZD", "USD"), ("USD", "JPY"), ("USD", "CHF"),
@@ -913,6 +917,143 @@ def arrange_panel() -> None:
         b3.button("Reset to default", on_click=_ind_reset, key="il_reset")
 
 
+FRED_CSV = "https://fred.stlouisfed.org/graph/fredgraph.csv?id="
+
+
+def _fred_series(sid: str) -> pd.Series:
+    """One FRED series as a clean daily Series. FRED marks holidays and missing days with '.', which are dropped."""
+    r = requests.get(FRED_CSV + sid, timeout=(5, 10), headers={"User-Agent": "Mozilla/5.0 (commodity-positioning-monitor)"})
+    r.raise_for_status()
+    df = pd.read_csv(io.StringIO(r.text))
+    ser = pd.Series(pd.to_numeric(df.iloc[:, 1], errors="coerce").values,
+                    index=pd.to_datetime(df.iloc[:, 0], errors="coerce"))
+    return ser[ser.index.notna()].dropna().sort_index()
+
+
+@st.cache_data(ttl=4 * 3600, show_spinner=False)
+def _tips_fetch() -> dict:
+    """Refreshed every 4 hours. Raises on failure, so a failure is never cached."""
+    ry = _fred_series("DFII10")
+    if len(ry) < 30:
+        raise ValueError("too few rows")
+    try:
+        ei = _fred_series("T10YIE")
+    except Exception:
+        ei = pd.Series(dtype=float)
+    return {"ry": ry.tail(520), "ei": ei.tail(5)}
+
+
+def _tips_remember(d: dict) -> None:
+    """Keeps the last good reading in the settings store, so it survives a FRED outage or an app restart."""
+    try:
+        ry, ei = d["ry"], d["ei"]
+        last = ry.index[-1].strftime("%Y-%m-%d")
+        old = json.loads(get_setting("tips_last", "{}") or "{}")
+        ei_last = ei.index[-1].strftime("%Y-%m-%d") if len(ei) else None
+        if old.get("last") == last and old.get("ei_last") == ei_last:
+            return
+        blob = {"last": last, "ei_last": ei_last,
+                "ry": [[i.strftime("%Y-%m-%d"), round(float(v), 4)] for i, v in ry.tail(150).items()],
+                "ei": [[i.strftime("%Y-%m-%d"), round(float(v), 4)] for i, v in ei.tail(2).items()]}
+        set_setting("tips_last", json.dumps(blob))
+    except Exception:
+        pass
+
+
+def _tips_recall():
+    try:
+        b = json.loads(get_setting("tips_last", "") or "{}")
+        if not b.get("ry"):
+            return None
+        mk = lambda rows: pd.Series([r[1] for r in rows], index=pd.to_datetime([r[0] for r in rows]), dtype=float)
+        return {"ry": mk(b["ry"]), "ei": mk(b["ei"]) if b.get("ei") else pd.Series(dtype=float), "stale": True}
+    except Exception:
+        return None
+
+
+@st.cache_resource
+def _tips_fail_log() -> dict:
+    return {"t": 0.0}
+
+
+def get_tips_real10() -> dict:
+    """Latest FRED reading, or the last saved one (marked stale) if FRED is unavailable. Raises if neither exists.
+    After a failed attempt FRED is not tried again for 2 minutes, so a slow FRED cannot slow the page down."""
+    log = _tips_fail_log()
+    if time.time() - log["t"] >= 120:
+        try:
+            d = dict(_tips_fetch(), stale=False)
+            _tips_remember(d)
+            return d
+        except Exception:
+            log["t"] = time.time()
+    d = _tips_recall()
+    if d is None:
+        raise RuntimeError("FRED unavailable and nothing saved yet")
+    return d
+
+
+def tips_numbers(ry: pd.Series) -> dict:
+    """Latest value and its change over 1 day, 1 week and 4 weeks, in percentage points."""
+    last_d, last_v = ry.index[-1], float(ry.iloc[-1])
+
+    def back(days):
+        s = ry[ry.index <= last_d - pd.Timedelta(days=days)]
+        return None if s.empty else last_v - float(s.iloc[-1])
+
+    return dict(date=last_d, v=last_v,
+                c1=last_v - float(ry.iloc[-2]) if len(ry) > 1 else None, c1w=back(7), c4w=back(28))
+
+
+def tips_label(c4w) -> tuple:
+    """(text, css class) from the 4-week change: more than 0.05 up or down, else flat."""
+    if c4w is None:
+        return "Not enough history yet", "muted"
+    c4w = round(c4w, 2)   # readings have 2 decimals; avoids float noise right at the 0.05 line
+    if c4w > 0.05:
+        return "Rising: headwind for gold", "down"
+    if c4w < -0.05:
+        return "Falling: supportive for gold", "up"
+    return "Flat: neutral for gold", "muted"
+
+
+def tips_card(hist: dict) -> None:
+    ry, info = hist.get("DFII10"), hist.get("_TIPS") or {}
+    if ry is None or len(ry) < 2:
+        st.markdown(f'<div class="ind-name">{TIPS_CARD["name"]}</div><div class="cot-price muted">'
+                    f'{TIPS_CARD["missing"]}</div>', unsafe_allow_html=True)
+        return
+    n = tips_numbers(ry)
+    text, tone = tips_label(n["c4w"])
+    pp = lambda x: "n/a" if x is None else f"{x:+.2f} pp"
+    ei = info.get("ei")
+    ei_html = ""
+    if ei is not None and len(ei):
+        ei_html = (f'<div class="ind-sub" style="font-size:.7rem">Expected inflation (10-year breakeven): '
+                   f'<b>{float(ei.iloc[-1]):.2f}%</b> ({ei.index[-1]:%d %b %Y})</div>')
+    stale = ""
+    if info.get("stale"):
+        stale = (f'<div class="ind-sub"><b>FRED could not be reached.</b> Showing the last saved reading, '
+                 f'from {n["date"]:%d %b %Y}.</div>')
+    st.markdown(
+        f'<div class="ind-name">{TIPS_CARD["name"]}</div>'
+        f'<div class="ind-val">{n["v"]:.2f}%</div>'
+        f'<div class="ind-sub">Reading from {n["date"]:%d %b %Y}</div>'
+        f'<div class="ind-sub">1 day <b>{pp(n["c1"])}</b> &middot; 1 week <b>{pp(n["c1w"])}</b> &middot; '
+        f'4 weeks <b>{pp(n["c4w"])}</b></div>'
+        f'<div class="ind-chg {tone}" style="margin-top:.35rem"><b>{text}</b></div>'
+        f'{ei_html}{stale}', unsafe_allow_html=True)
+    six = ry[ry.index >= ry.index[-1] - pd.Timedelta(days=183)]
+    fig = go.Figure()
+    fig.add_trace(go.Scatter(x=six.index, y=six.values, mode="lines", line=dict(color=TIPS_CARD["color"], width=1.6),
+                             hovertemplate="%{x|%d %b %Y}: %{y:.2f}%<extra></extra>"))
+    fig.update_layout(height=110, margin=dict(l=4, r=4, t=4, b=4), showlegend=False,
+                      xaxis=dict(showgrid=False, tickfont=dict(size=9)), yaxis=dict(tickfont=dict(size=9)))
+    st.plotly_chart(fig, config={"displaylogo": False, "displayModeBar": False}, key="tips_mini")
+    st.markdown('<div class="ind-sub" style="margin-top:0">Daily data, not live. Background only, not a trading '
+                'signal.</div>', unsafe_allow_html=True)
+
+
 def indicator_values(hist: dict) -> None:
     try:
         q = get_indicator_quotes()
@@ -920,6 +1061,9 @@ def indicator_values(hist: dict) -> None:
         q = {}
     for col, i, _e in arranged(ALL_IND):
         with col, st.container(border=True):
+            if i["ticker"] == "DFII10":
+                tips_card(hist)
+                continue
             ser = hist.get(i["ticker"])
             pair = q.get(i["ticker"])
             if pair is None and ser is not None and len(ser) >= 2:
@@ -2590,6 +2734,14 @@ with tab_ind:
                 infl_note = f" Inflation: {cpi_src}."
             else:
                 infl_note = " Inflation data could not be loaded, so the two real yields are unavailable."
+            tips_note = ""
+            try:
+                tips = get_tips_real10()
+                ind_hist["DFII10"] = tips["ry"]
+                ind_hist["_TIPS"] = tips
+                tips_note = (" (the last saved reading is shown because FRED could not be reached)" if tips.get("stale") else "")
+            except Exception as e:
+                tips_note = f" (could not be loaded: {type(e).__name__})"
             cb, cbmsg = load_cb_net()
             if cb is not None:
                 ind_hist["CBGOLD"] = cb
@@ -2613,6 +2765,9 @@ with tab_ind:
             st.caption("2-year yield: US Treasury daily yield curve (updates once a day after the US close, unlike the "
                        "10-year above). Real yields = Treasury yield minus the latest year-over-year CPI inflation, "
                        "so they move with the yield each day and with inflation once a month." + infl_note + y2note)
+            st.caption("US 10-year real yield: the market's own inflation-protected (TIPS) yield, FRED series DFII10, with "
+                       "the 10-year breakeven inflation rate (T10YIE) as expected inflation. Daily data published after "
+                       "the US close, refreshed every few hours." + tips_note)
             st.caption(cb_note)
         else:
             st.info("Install the price package to see market indicators: pip install yfinance, then restart.")
