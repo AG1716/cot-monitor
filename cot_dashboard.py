@@ -118,7 +118,10 @@ EXTRAS = [
 TIPS_CARD = dict(name="US 10-year real yield (TIPS)", ticker="DFII10", kind="bp", unit="%",
                  color="#6c5ce7", slow=False, missing="The 10-year real yield could not be loaded yet (FRED and the US Treasury did not answer).")
 # default position: right after the 10-year Treasury yield, next to the US Dollar Index
-ALL_IND = INDICATORS[:4] + [TIPS_CARD] + INDICATORS[4:] + EXTRAS
+# Money supply and gold (Fed holdings + M2): a wide layout card, placed right after the central banks card
+MS_CARD = dict(name="Money supply and gold (Fed holdings and M2)", ticker="MONEYSUP", kind="x", unit="", color="#3b82f6",
+               w=3, after="CBGOLD")
+ALL_IND = INDICATORS[:4] + [TIPS_CARD] + INDICATORS[4:] + EXTRAS + [MS_CARD]
 # Money flow: the 8 major currencies and every pair between them (28 pairs)
 FX_CCY = ["USD", "EUR", "GBP", "JPY", "CHF", "AUD", "CAD", "NZD"]
 FX_PAIRS = [("EUR", "USD"), ("GBP", "USD"), ("AUD", "USD"), ("NZD", "USD"), ("USD", "JPY"), ("USD", "CHF"),
@@ -774,7 +777,7 @@ IND_HEIGHTS = {"Short": 170, "Normal": 230, "Tall": 360}
 
 
 def default_layout() -> list:
-    return [dict(t=i["ticker"], w=1, h="Normal", show=True) for i in ALL_IND]
+    return [dict(t=i["ticker"], w=i.get("w", 1), h="Normal", show=True) for i in ALL_IND]
 
 
 @st.cache_data(ttl=30, show_spinner=False)
@@ -833,8 +836,9 @@ def current_layout() -> list:
             out.append(dict(t=t, w=e.get("w") if e.get("w") in (1, 2, 3) else 1,
                             h=e.get("h") if e.get("h") in IND_HEIGHTS else "Normal", show=bool(e.get("show", True))))
     for i in ALL_IND:
-        if i["ticker"] not in seen:
-            out.append(dict(t=i["ticker"], w=1, h="Normal", show=True))
+        if i["ticker"] not in seen:     # a card that is new to this layout goes after its usual neighbour, else at the end
+            pos = next((k + 1 for k, x in enumerate(out) if x["t"] == i.get("after")), len(out))
+            out.insert(pos, dict(t=i["ticker"], w=i.get("w", 1), h="Normal", show=True))
     return out
 
 
@@ -1208,35 +1212,34 @@ def _ms_mini(ser: pd.Series, color: str, key: str, fmt: str) -> None:
 
 
 def money_supply_card() -> None:
-    with st.container(border=True):
-        st.markdown('<div class="ind-name" style="font-size:1.05rem">Money supply and gold</div>', unsafe_allow_html=True)
-        try:
-            d = get_money_supply()
-            n = ms_numbers(d["wal"], d["m2"])
-        except Exception:
-            st.markdown('<div class="cot-price muted">Money supply data could not be loaded yet (FRED did not answer '
-                        'and nothing is saved). It will try again shortly.</div>', unsafe_allow_html=True)
-            return
-        tone = {"Supportive": "up", "Headwind": "down"}.get(n["bg"], "muted")
-        st.markdown(
-            '<table class="cot-table"><tr><th>WALCL</th><th>M2 growth</th><th>Background for gold</th></tr>'
-            f'<tr><td><b>{n["w_stat"]}</b><br><span class="muted">{n["w_pct"]:+.2f}% over the last 13 weeks</span></td>'
-            f'<td><b>{n["m_stat"]}</b><br><span class="muted">{n["g_now"]:.2f}% a year now vs {n["g_then"]:.2f}% '
-            f'six months earlier ({n["diff"]:+.2f} pp)</span></td>'
-            f'<td class="{tone}"><b>{n["bg"]}</b></td></tr></table>', unsafe_allow_html=True)
-        if d.get("stale"):
-            st.markdown(f'<div class="ind-sub"><b>FRED could not be reached.</b> Showing the last saved values: '
-                        f'WALCL from {n["w_date"]:%d %b %Y}, M2 from {n["m_date"]:%b %Y}.</div>', unsafe_allow_html=True)
-        c1, c2 = st.columns(2)
-        with c1:
-            st.markdown(f'<div class="ind-name">Fed holdings (WALCL)</div><div class="ind-val">${n["w_val"]:.2f} trillion</div>'
-                        f'<div class="ind-sub">Reading from {n["w_date"]:%d %b %Y} (weekly)</div>', unsafe_allow_html=True)
-            _ms_mini(d["wal"] / 1e6, "#3b82f6", "ms_wal", "$%{y:.2f} trillion")
-        with c2:
-            st.markdown(f'<div class="ind-name">M2 money supply</div><div class="ind-val">${n["m_val"]:.2f} trillion</div>'
-                        f'<div class="ind-sub">Reading for {n["m_date"]:%b %Y} (monthly)</div>', unsafe_allow_html=True)
-            _ms_mini(d["m2"] / 1e3, "#f59e0b", "ms_m2", "$%{y:.2f} trillion")
-        st.caption("WALCL is weekly and M2 is monthly. Slow background only, not a trading signal.")
+    st.markdown('<div class="ind-name" style="font-size:1.05rem">Money supply and gold</div>', unsafe_allow_html=True)
+    try:
+        d = get_money_supply()
+        n = ms_numbers(d["wal"], d["m2"])
+    except Exception:
+        st.markdown('<div class="cot-price muted">Money supply data could not be loaded yet (FRED did not answer '
+                    'and nothing is saved). It will try again shortly.</div>', unsafe_allow_html=True)
+        return
+    tone = {"Supportive": "up", "Headwind": "down"}.get(n["bg"], "muted")
+    st.markdown(
+        '<table class="cot-table"><tr><th>WALCL</th><th>M2 growth</th><th>Background for gold</th></tr>'
+        f'<tr><td><b>{n["w_stat"]}</b><br><span class="muted">{n["w_pct"]:+.2f}% over the last 13 weeks</span></td>'
+        f'<td><b>{n["m_stat"]}</b><br><span class="muted">{n["g_now"]:.2f}% a year now vs {n["g_then"]:.2f}% '
+        f'six months earlier ({n["diff"]:+.2f} pp)</span></td>'
+        f'<td class="{tone}"><b>{n["bg"]}</b></td></tr></table>', unsafe_allow_html=True)
+    if d.get("stale"):
+        st.markdown(f'<div class="ind-sub"><b>FRED could not be reached.</b> Showing the last saved values: '
+                    f'WALCL from {n["w_date"]:%d %b %Y}, M2 from {n["m_date"]:%b %Y}.</div>', unsafe_allow_html=True)
+    c1, c2 = st.columns(2)
+    with c1:
+        st.markdown(f'<div class="ind-name">Fed holdings (WALCL)</div><div class="ind-val">${n["w_val"]:.2f} trillion</div>'
+                    f'<div class="ind-sub">Reading from {n["w_date"]:%d %b %Y} (weekly)</div>', unsafe_allow_html=True)
+        _ms_mini(d["wal"] / 1e6, "#3b82f6", "ms_wal", "$%{y:.2f} trillion")
+    with c2:
+        st.markdown(f'<div class="ind-name">M2 money supply</div><div class="ind-val">${n["m_val"]:.2f} trillion</div>'
+                    f'<div class="ind-sub">Reading for {n["m_date"]:%b %Y} (monthly)</div>', unsafe_allow_html=True)
+        _ms_mini(d["m2"] / 1e3, "#f59e0b", "ms_m2", "$%{y:.2f} trillion")
+    st.caption("WALCL is weekly and M2 is monthly. Slow background only, not a trading signal.")
 
 
 def indicator_values(hist: dict) -> None:
@@ -1248,6 +1251,9 @@ def indicator_values(hist: dict) -> None:
         with col, st.container(border=True):
             if i["ticker"] == "DFII10":
                 tips_card(hist)
+                continue
+            if i["ticker"] == "MONEYSUP":
+                money_supply_card()
                 continue
             ser = hist.get(i["ticker"])
             pair = q.get(i["ticker"])
@@ -1315,7 +1321,7 @@ def indicator_values(hist: dict) -> None:
 
 
 def indicator_charts(hist: dict, days: int) -> None:
-    for col, i, e in arranged(ALL_IND):
+    for col, i, e in arranged([x for x in ALL_IND if x["ticker"] != "MONEYSUP"]):   # that card has its own charts
         with col:
             ser = hist.get(i["ticker"])
             if ser is None or ser.empty:
@@ -2955,7 +2961,6 @@ with tab_ind:
                        "Treasury's own real-yield file, which is the same data. The card shows which one was used. "
                        "Daily data published after the US close, refreshed every few hours." + tips_note)
             st.caption(cb_note)
-            money_supply_card()
         else:
             st.info("Install the price package to see market indicators: pip install yfinance, then restart.")
 
