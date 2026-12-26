@@ -922,7 +922,8 @@ FRED_CSV = "https://fred.stlouisfed.org/graph/fredgraph.csv?id="
 
 def _fred_series(sid: str) -> pd.Series:
     """One FRED series as a clean daily Series. FRED marks holidays and missing days with '.', which are dropped."""
-    r = requests.get(FRED_CSV + sid, timeout=(4, 6), headers={"User-Agent": "Mozilla/5.0 (commodity-positioning-monitor)"})
+    # No custom User-Agent on purpose: FRED stalls requests that send a browser-style one, and answers in about a second without
+    r = requests.get(FRED_CSV + sid, timeout=(5, 12))
     r.raise_for_status()
     df = pd.read_csv(io.StringIO(r.text))
     ser = pd.Series(pd.to_numeric(df.iloc[:, 1], errors="coerce").values,
@@ -1096,6 +1097,146 @@ def tips_card(hist: dict) -> None:
     st.plotly_chart(fig, config={"displaylogo": False, "displayModeBar": False}, key="tips_mini")
     st.markdown('<div class="ind-sub" style="margin-top:0">Daily data, not live. Background only, not a trading '
                 'signal.</div>', unsafe_allow_html=True)
+
+
+# ---- Money supply and gold: Fed holdings (WALCL, weekly) and M2 (M2SL, monthly), both from FRED ----
+
+def _fred_since(sid: str, years: float = 7.0) -> pd.Series:
+    """One FRED series from about `years` ago (a smaller file than the full history), blanks dropped."""
+    since = (dt.date.today() - dt.timedelta(days=int(365 * years))).isoformat()
+    r = requests.get(f"{FRED_CSV}{sid}&cosd={since}", timeout=(5, 15))   # no custom User-Agent: FRED stalls browser-style ones
+    r.raise_for_status()
+    df = pd.read_csv(io.StringIO(r.text))
+    ser = pd.Series(pd.to_numeric(df.iloc[:, 1], errors="coerce").values,
+                    index=pd.to_datetime(df.iloc[:, 0], errors="coerce"))
+    return ser[ser.index.notna()].dropna().sort_index()
+
+
+@st.cache_data(ttl=6 * 3600, show_spinner=False)
+def _ms_fetch() -> dict:
+    """Checked every 6 hours, not on every page load. Raises if FRED fails, so a failure is never cached."""
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(max_workers=2) as ex:
+        fw, fm = ex.submit(_fred_since, "WALCL"), ex.submit(_fred_since, "M2SL")
+        wal, m2 = fw.result(), fm.result()
+    if len(wal) < 20 or len(m2) < 20:
+        raise ValueError("too few rows")
+    return {"wal": wal, "m2": m2}
+
+
+def _ms_remember(d: dict) -> None:
+    """Keeps the last good values in the settings store, so they survive a FRED outage or an app restart."""
+    try:
+        wal, m2 = d["wal"], d["m2"]
+        old = json.loads(get_setting("ms_last", "{}") or "{}")
+        key = [wal.index[-1].strftime("%Y-%m-%d"), m2.index[-1].strftime("%Y-%m-%d")]
+        if old.get("key") == key:
+            return
+        blob = {"key": key,
+                "wal": [[i.strftime("%Y-%m-%d"), int(round(float(v)))] for i, v in wal.tail(290).items()],
+                "m2": [[i.strftime("%Y-%m-%d"), round(float(v), 1)] for i, v in m2.tail(84).items()]}
+        set_setting("ms_last", json.dumps(blob))
+    except Exception:
+        pass
+
+
+def _ms_recall():
+    try:
+        b = json.loads(get_setting("ms_last", "") or "{}")
+        if not b.get("wal") or not b.get("m2"):
+            return None
+        mk = lambda rows: pd.Series([r[1] for r in rows], index=pd.to_datetime([r[0] for r in rows]), dtype=float)
+        return {"wal": mk(b["wal"]), "m2": mk(b["m2"]), "stale": True}
+    except Exception:
+        return None
+
+
+@st.cache_resource
+def _ms_fail_log() -> dict:
+    return {"t": 0.0}
+
+
+def get_money_supply() -> dict:
+    """Latest FRED values, or the last saved ones (marked stale) if FRED is unavailable. Raises if neither exists.
+    After a failed attempt FRED is not tried again for 2 minutes, so a slow FRED cannot slow the page down."""
+    log = _ms_fail_log()
+    if time.time() - log["t"] >= 120:
+        try:
+            d = dict(_ms_fetch(), stale=False)
+            _ms_remember(d)
+            return d
+        except Exception:
+            log["t"] = time.time()
+    d = _ms_recall()
+    if d is None:
+        raise RuntimeError("FRED unavailable and nothing saved yet")
+    return d
+
+
+def ms_numbers(wal: pd.Series, m2: pd.Series) -> dict:
+    """WALCL: % change over the last 13 weekly readings. M2: yearly growth now vs yearly growth 6 months earlier.
+    Percentages are rounded to 2 decimals (as shown) before the thresholds are applied."""
+    if len(wal) < 14:
+        raise ValueError("not enough WALCL history")
+    w_pct = round((float(wal.iloc[-1]) / float(wal.iloc[-14]) - 1) * 100, 2)
+    g = ((m2 / m2.shift(12) - 1) * 100).dropna()
+    if len(g) < 7:
+        raise ValueError("not enough M2 history")
+    g_now, g_then = round(float(g.iloc[-1]), 2), round(float(g.iloc[-7]), 2)
+    diff = round(g_now - g_then, 2)
+    w_stat = "Rising fast" if w_pct > 2 else "Falling" if w_pct < -1 else "Flat"
+    m_stat = "Speeding up" if diff > 1 else "Slowing" if diff < -1 else "Steady"
+    if w_stat == "Rising fast" and m_stat == "Speeding up":
+        bg = "Supportive"
+    elif w_stat == "Falling" and m_stat == "Slowing":
+        bg = "Headwind"
+    else:
+        bg = "Neutral"
+    return dict(w_pct=w_pct, w_stat=w_stat, g_now=g_now, g_then=g_then, diff=diff, m_stat=m_stat, bg=bg,
+                w_date=wal.index[-1], w_val=float(wal.iloc[-1]) / 1e6,
+                m_date=m2.index[-1], m_val=float(m2.iloc[-1]) / 1e3, g_date=g.index[-1], g6_date=g.index[-7])
+
+
+def _ms_mini(ser: pd.Series, color: str, key: str, fmt: str) -> None:
+    five = ser[ser.index >= ser.index[-1] - pd.Timedelta(days=5 * 365 + 2)]
+    fig = go.Figure()
+    fig.add_trace(go.Scatter(x=five.index, y=five.values, mode="lines", line=dict(color=color, width=1.6),
+                             hovertemplate="%{x|%d %b %Y}: " + fmt + "<extra></extra>"))
+    fig.update_layout(height=130, margin=dict(l=4, r=4, t=4, b=4), showlegend=False,
+                      xaxis=dict(showgrid=False, tickfont=dict(size=9)), yaxis=dict(tickfont=dict(size=9)))
+    st.plotly_chart(fig, config={"displaylogo": False, "displayModeBar": False}, key=key)
+
+
+def money_supply_card() -> None:
+    with st.container(border=True):
+        st.markdown('<div class="ind-name" style="font-size:1.05rem">Money supply and gold</div>', unsafe_allow_html=True)
+        try:
+            d = get_money_supply()
+            n = ms_numbers(d["wal"], d["m2"])
+        except Exception:
+            st.markdown('<div class="cot-price muted">Money supply data could not be loaded yet (FRED did not answer '
+                        'and nothing is saved). It will try again shortly.</div>', unsafe_allow_html=True)
+            return
+        tone = {"Supportive": "up", "Headwind": "down"}.get(n["bg"], "muted")
+        st.markdown(
+            '<table class="cot-table"><tr><th>WALCL</th><th>M2 growth</th><th>Background for gold</th></tr>'
+            f'<tr><td><b>{n["w_stat"]}</b><br><span class="muted">{n["w_pct"]:+.2f}% over the last 13 weeks</span></td>'
+            f'<td><b>{n["m_stat"]}</b><br><span class="muted">{n["g_now"]:.2f}% a year now vs {n["g_then"]:.2f}% '
+            f'six months earlier ({n["diff"]:+.2f} pp)</span></td>'
+            f'<td class="{tone}"><b>{n["bg"]}</b></td></tr></table>', unsafe_allow_html=True)
+        if d.get("stale"):
+            st.markdown(f'<div class="ind-sub"><b>FRED could not be reached.</b> Showing the last saved values: '
+                        f'WALCL from {n["w_date"]:%d %b %Y}, M2 from {n["m_date"]:%b %Y}.</div>', unsafe_allow_html=True)
+        c1, c2 = st.columns(2)
+        with c1:
+            st.markdown(f'<div class="ind-name">Fed holdings (WALCL)</div><div class="ind-val">${n["w_val"]:.2f} trillion</div>'
+                        f'<div class="ind-sub">Reading from {n["w_date"]:%d %b %Y} (weekly)</div>', unsafe_allow_html=True)
+            _ms_mini(d["wal"] / 1e6, "#3b82f6", "ms_wal", "$%{y:.2f} trillion")
+        with c2:
+            st.markdown(f'<div class="ind-name">M2 money supply</div><div class="ind-val">${n["m_val"]:.2f} trillion</div>'
+                        f'<div class="ind-sub">Reading for {n["m_date"]:%b %Y} (monthly)</div>', unsafe_allow_html=True)
+            _ms_mini(d["m2"] / 1e3, "#f59e0b", "ms_m2", "$%{y:.2f} trillion")
+        st.caption("WALCL is weekly and M2 is monthly. Slow background only, not a trading signal.")
 
 
 def indicator_values(hist: dict) -> None:
@@ -2814,6 +2955,7 @@ with tab_ind:
                        "Treasury's own real-yield file, which is the same data. The card shows which one was used. "
                        "Daily data published after the US close, refreshed every few hours." + tips_note)
             st.caption(cb_note)
+            money_supply_card()
         else:
             st.info("Install the price package to see market indicators: pip install yfinance, then restart.")
 
