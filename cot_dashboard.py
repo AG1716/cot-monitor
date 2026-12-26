@@ -115,8 +115,8 @@ EXTRAS = [
          slow=True, missing="No central bank file found yet (see the note under the charts)."),
 ]
 # US 10-year real yield from TIPS (FRED series DFII10), a market-based measure, unlike the CPI-based cards above
-TIPS_CARD = dict(name="US 10-year real yield (TIPS, from FRED)", ticker="DFII10", kind="bp", unit="%",
-                 color="#6c5ce7", slow=False, missing="The 10-year real yield could not be loaded from FRED yet.")
+TIPS_CARD = dict(name="US 10-year real yield (TIPS)", ticker="DFII10", kind="bp", unit="%",
+                 color="#6c5ce7", slow=False, missing="The 10-year real yield could not be loaded yet (FRED and the US Treasury did not answer).")
 # default position: right after the 10-year Treasury yield, next to the US Dollar Index
 ALL_IND = INDICATORS[:4] + [TIPS_CARD] + INDICATORS[4:] + EXTRAS
 # Money flow: the 8 major currencies and every pair between them (28 pairs)
@@ -922,7 +922,7 @@ FRED_CSV = "https://fred.stlouisfed.org/graph/fredgraph.csv?id="
 
 def _fred_series(sid: str) -> pd.Series:
     """One FRED series as a clean daily Series. FRED marks holidays and missing days with '.', which are dropped."""
-    r = requests.get(FRED_CSV + sid, timeout=(5, 10), headers={"User-Agent": "Mozilla/5.0 (commodity-positioning-monitor)"})
+    r = requests.get(FRED_CSV + sid, timeout=(4, 6), headers={"User-Agent": "Mozilla/5.0 (commodity-positioning-monitor)"})
     r.raise_for_status()
     df = pd.read_csv(io.StringIO(r.text))
     ser = pd.Series(pd.to_numeric(df.iloc[:, 1], errors="coerce").values,
@@ -930,17 +930,59 @@ def _fred_series(sid: str) -> pd.Series:
     return ser[ser.index.notna()].dropna().sort_index()
 
 
+TREASURY_CSV = ("https://home.treasury.gov/resource-center/data-chart-center/interest-rates/daily-treasury-rates.csv/"
+                "{y}/all?type={kind}&field_tdr_date_value={y}&page&_format=csv")
+
+
+def _treasury_series(kind: str, col: str) -> pd.Series:
+    """A column of the US Treasury daily yield curve file (this year and last). kind: daily_treasury_real_yield_curve
+    (TIPS real yields, the source FRED's DFII10 is built from) or daily_treasury_yield_curve (nominal)."""
+    frames = []
+    today = dt.date.today()
+    for y in (today.year - 1, today.year):
+        r = requests.get(TREASURY_CSV.format(y=y, kind=kind), timeout=(5, 15),
+                         headers={"User-Agent": "Mozilla/5.0 (commodity-positioning-monitor)"})
+        r.raise_for_status()
+        df = pd.read_csv(io.StringIO(r.text))
+        c = next(c for c in df.columns if c.strip().lower() == col)
+        frames.append(pd.Series(pd.to_numeric(df[c], errors="coerce").values,
+                                index=pd.to_datetime(df["Date"], errors="coerce")))
+    ser = pd.concat(frames)
+    ser = ser[ser.index.notna()].dropna()
+    return ser[~ser.index.duplicated(keep="last")].sort_index()
+
+
+@st.cache_resource
+def _fred_fail_log() -> dict:
+    return {"t": 0.0}
+
+
 @st.cache_data(ttl=4 * 3600, show_spinner=False)
 def _tips_fetch() -> dict:
-    """Refreshed every 4 hours. Raises on failure, so a failure is never cached."""
-    ry = _fred_series("DFII10")
+    """Refreshed every 4 hours. FRED first (DFII10 and T10YIE). FRED is often slow or blocked from cloud servers, so if
+    it fails, the US Treasury's own real-yield file is used (the same data, usually a day fresher), with expected
+    inflation worked out as nominal 10-year minus real 10-year. Raises if neither works, so a failure is never cached."""
+    log = _fred_fail_log()
+    if time.time() - log["t"] >= 3600:       # after a FRED failure, skip FRED for an hour so the page stays fast
+        try:
+            ry = _fred_series("DFII10")
+            if len(ry) < 30:
+                raise ValueError("too few rows")
+            try:
+                ei = _fred_series("T10YIE")
+            except Exception:
+                ei = pd.Series(dtype=float)
+            return {"ry": ry.tail(520), "ei": ei.tail(5), "src": "FRED", "ei_src": "FRED, T10YIE"}
+        except Exception:
+            log["t"] = time.time()
+    ry = _treasury_series("daily_treasury_real_yield_curve", "10 yr")
     if len(ry) < 30:
         raise ValueError("too few rows")
     try:
-        ei = _fred_series("T10YIE")
+        ei = (_treasury_series("daily_treasury_yield_curve", "10 yr") - ry).dropna()
     except Exception:
         ei = pd.Series(dtype=float)
-    return {"ry": ry.tail(520), "ei": ei.tail(5)}
+    return {"ry": ry.tail(520), "ei": ei.tail(5), "src": "US Treasury", "ei_src": "US Treasury: nominal minus real 10-year"}
 
 
 def _tips_remember(d: dict) -> None:
@@ -952,7 +994,7 @@ def _tips_remember(d: dict) -> None:
         ei_last = ei.index[-1].strftime("%Y-%m-%d") if len(ei) else None
         if old.get("last") == last and old.get("ei_last") == ei_last:
             return
-        blob = {"last": last, "ei_last": ei_last,
+        blob = {"last": last, "ei_last": ei_last, "src": d.get("src", ""), "ei_src": d.get("ei_src", ""),
                 "ry": [[i.strftime("%Y-%m-%d"), round(float(v), 4)] for i, v in ry.tail(150).items()],
                 "ei": [[i.strftime("%Y-%m-%d"), round(float(v), 4)] for i, v in ei.tail(2).items()]}
         set_setting("tips_last", json.dumps(blob))
@@ -966,7 +1008,8 @@ def _tips_recall():
         if not b.get("ry"):
             return None
         mk = lambda rows: pd.Series([r[1] for r in rows], index=pd.to_datetime([r[0] for r in rows]), dtype=float)
-        return {"ry": mk(b["ry"]), "ei": mk(b["ei"]) if b.get("ei") else pd.Series(dtype=float), "stale": True}
+        return {"ry": mk(b["ry"]), "ei": mk(b["ei"]) if b.get("ei") else pd.Series(dtype=float), "stale": True,
+                "src": b.get("src", ""), "ei_src": b.get("ei_src", "")}
     except Exception:
         return None
 
@@ -1030,7 +1073,8 @@ def tips_card(hist: dict) -> None:
     ei_html = ""
     if ei is not None and len(ei):
         ei_html = (f'<div class="ind-sub" style="font-size:.7rem">Expected inflation (10-year breakeven): '
-                   f'<b>{float(ei.iloc[-1]):.2f}%</b> ({ei.index[-1]:%d %b %Y})</div>')
+                   f'<b>{float(ei.iloc[-1]):.2f}%</b> ({ei.index[-1]:%d %b %Y}'
+                   f'{", " + info["ei_src"] if info.get("ei_src") else ""})</div>')
     stale = ""
     if info.get("stale"):
         stale = (f'<div class="ind-sub"><b>FRED could not be reached.</b> Showing the last saved reading, '
@@ -1038,7 +1082,7 @@ def tips_card(hist: dict) -> None:
     st.markdown(
         f'<div class="ind-name">{TIPS_CARD["name"]}</div>'
         f'<div class="ind-val">{n["v"]:.2f}%</div>'
-        f'<div class="ind-sub">Reading from {n["date"]:%d %b %Y}</div>'
+        f'<div class="ind-sub">Reading from {n["date"]:%d %b %Y}{" &middot; " + info["src"] if info.get("src") else ""}</div>'
         f'<div class="ind-sub">1 day <b>{pp(n["c1"])}</b> &middot; 1 week <b>{pp(n["c1w"])}</b> &middot; '
         f'4 weeks <b>{pp(n["c4w"])}</b></div>'
         f'<div class="ind-chg {tone}" style="margin-top:.35rem"><b>{text}</b></div>'
@@ -2765,9 +2809,10 @@ with tab_ind:
             st.caption("2-year yield: US Treasury daily yield curve (updates once a day after the US close, unlike the "
                        "10-year above). Real yields = Treasury yield minus the latest year-over-year CPI inflation, "
                        "so they move with the yield each day and with inflation once a month." + infl_note + y2note)
-            st.caption("US 10-year real yield: the market's own inflation-protected (TIPS) yield, FRED series DFII10, with "
-                       "the 10-year breakeven inflation rate (T10YIE) as expected inflation. Daily data published after "
-                       "the US close, refreshed every few hours." + tips_note)
+            st.caption("US 10-year real yield: the market's own inflation-protected (TIPS) yield. Source: FRED (series "
+                       "DFII10, with the breakeven T10YIE as expected inflation); if FRED does not answer, the US "
+                       "Treasury's own real-yield file, which is the same data. The card shows which one was used. "
+                       "Daily data published after the US close, refreshed every few hours." + tips_note)
             st.caption(cb_note)
         else:
             st.info("Install the price package to see market indicators: pip install yfinance, then restart.")
