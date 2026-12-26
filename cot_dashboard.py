@@ -1227,6 +1227,23 @@ def money_supply_card() -> None:
         f'<td><b>{n["m_stat"]}</b><br><span class="muted">{n["g_now"]:.2f}% a year now vs {n["g_then"]:.2f}% '
         f'six months earlier ({n["diff"]:+.2f} pp)</span></td>'
         f'<td class="{tone}"><b>{n["bg"]}</b></td></tr></table>', unsafe_allow_html=True)
+    # the cut-offs behind each status, with the current one highlighted
+    def _cell(text, on):
+        return (f'<td style="background:rgba(30,120,255,.16);font-weight:700">{text}</td>' if on else f'<td>{text}</td>')
+    st.markdown(
+        '<table class="cot-table"><tr><th>Ranges</th><th colspan="3">What each status means</th></tr>'
+        '<tr><td>WALCL, change over 13 weeks</td>'
+        + _cell("Rising fast: above +2%", n["w_stat"] == "Rising fast")
+        + _cell("Flat: -1% to +2%", n["w_stat"] == "Flat")
+        + _cell("Falling: below -1%", n["w_stat"] == "Falling") + '</tr>'
+        '<tr><td>M2 yearly growth vs 6 months earlier</td>'
+        + _cell("Speeding up: more than +1 pp", n["m_stat"] == "Speeding up")
+        + _cell("Steady: -1 to +1 pp", n["m_stat"] == "Steady")
+        + _cell("Slowing: more than -1 pp", n["m_stat"] == "Slowing") + '</tr>'
+        '<tr><td>Background for gold</td>'
+        + _cell("Supportive: Rising fast and Speeding up", n["bg"] == "Supportive")
+        + _cell("Neutral: any other mix", n["bg"] == "Neutral")
+        + _cell("Headwind: Falling and Slowing", n["bg"] == "Headwind") + '</tr></table>', unsafe_allow_html=True)
     if d.get("stale"):
         st.markdown(f'<div class="ind-sub"><b>FRED could not be reached.</b> Showing the last saved values: '
                     f'WALCL from {n["w_date"]:%d %b %Y}, M2 from {n["m_date"]:%b %Y}.</div>', unsafe_allow_html=True)
